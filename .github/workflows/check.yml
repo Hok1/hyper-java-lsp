@@ -4,11 +4,7 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -23,5 +19,5 @@ jobs:
         run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
       - uses: actions/upload-artifact@v4
         with:
-          name: java-smoke-${{ matrix.os }}
+          name: java-smoke-windows-x64
           path: smoke.json

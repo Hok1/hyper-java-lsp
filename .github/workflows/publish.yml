@@ -16,10 +16,14 @@ concurrency: java-publish
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
     permissions:
       actions: read
       contents: write
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
@@ -41,13 +45,15 @@ jobs:
         with:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
-          pattern: java-${{ github.sha }}-*
-          merge-multiple: true
+          name: java-${{ github.sha }}-x86_64-pc-windows-msvc
           path: dist
       - name: Verify assets and create a new tag only
         run: |
           set -euo pipefail
-          python3 scripts/manifest.py "$TAG"
+          for asset in dist/*.tar.xz dist/*.json; do
+            gh attestation verify "$asset" -R "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+          python scripts/manifest.py "$TAG"
           (cd dist && sha256sum -c SHA256SUMS)
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
-          gh release create "$TAG" --verify-tag --title "hyper-java-lsp $TAG" --notes "Source $GITHUB_SHA. See manifest.json for exact targets, SDK pin, checksums and sizes." dist/*.tar.xz dist/manifest.json dist/SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "hyper-java-lsp $TAG" --notes "Source $GITHUB_SHA. See manifest.json for exact targets, SDK pin, checksums and sizes." "dist/hyper-java-lsp-$TAG-x86_64-pc-windows-msvc.tar.xz" dist/manifest.json dist/SHA256SUMS

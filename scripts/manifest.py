@@ -7,8 +7,7 @@ import sys
 import tarfile
 import tomllib
 
-TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc",
-           "aarch64-apple-darwin", "x86_64-apple-darwin")
+TARGETS = ("x86_64-pc-windows-msvc",)
 
 
 def manifest(tag):
@@ -19,6 +18,8 @@ def manifest(tag):
     if tag != f"v{version}":
         raise ValueError("Version mismatch")
     dist = Path("dist")
+    if {p.name for p in dist.glob("*.tar.xz")} != {f"{name}-v{version}-{TARGETS[0]}.tar.xz"}:
+        raise ValueError("Expected exactly the Windows x64 archive")
     assets = []
     reports = {}
     for target in TARGETS:
@@ -49,7 +50,7 @@ def manifest(tag):
     meta.write_text(json.dumps(result, indent=2) + "\n")
     sums = "".join(f"{a['sha256']}  {a['name']}\n" for a in assets)
     sums += sha256(meta.read_bytes()).hexdigest() + "  manifest.json\n"
-    (dist / "SHA256SUMS").write_text(sums)
+    (dist / "SHA256SUMS").write_text(sums, newline="\n")
 
 
 if __name__ == "__main__":

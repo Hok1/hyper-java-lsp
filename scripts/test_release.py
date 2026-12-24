@@ -27,7 +27,8 @@ class ReleaseTest(unittest.TestCase):
                 (dist / (stem + ".json")).write_text(json.dumps(report))
             with patch("manifest.Path", side_effect=lambda x: dist if x == "dist" else Path(x)):
                 manifest("v0.1.0")
-                self.assertEqual(len(json.loads((dist / "manifest.json").read_text())["assets"]), 4)
+                assets = json.loads((dist / "manifest.json").read_text())["assets"]
+                self.assertEqual([a["target"] for a in assets], ["x86_64-pc-windows-msvc"])
                 with self.assertRaises(ValueError):
                     manifest("v0.1.1")
                 path.write_bytes(b"changed")
