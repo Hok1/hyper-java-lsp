@@ -93,6 +93,22 @@ fn load_units(
         files,
     })
 }
+impl Route {
+    fn matches_path(&self, query: &str) -> bool {
+        #[cfg(test)]
+        crate::route_probe::VISITS.with(|n| n.set(n.get() + 1));
+        self.path.contains(query)
+    }
+
+    fn confidence(&self) -> hyper_lsp_core::Confidence {
+        if self.dynamic || self.method == "ANY" || self.path.contains("${") {
+            hyper_lsp_core::Confidence::Inferred
+        } else {
+            hyper_lsp_core::Confidence::Exact
+        }
+    }
+}
+
 impl Provider {
     /// Replace a base document only after the host has read back its saved contents.
     pub fn confirm_saved(&mut self, uri: &str, text: &str) -> Result<u64, String> {
@@ -357,8 +373,6 @@ impl Provider {
         } else if r["operation"] == "routes" {
             for (uri, f) in visible() {
                 for route in &f.routes {
-                    #[cfg(test)]
-                    crate::route_probe::VISITS.with(|n| n.set(n.get() + 1));
                     if cancel() {
                         return stop("cancelled");
                     }
@@ -366,9 +380,9 @@ impl Provider {
                         return stop("budgetExceeded");
                     }
                     remaining -= 1;
-                    if route.path.contains(r["query"].as_str().unwrap_or_default()) {
+                    if route.matches_path(r["query"].as_str().unwrap_or_default()) {
                         emit(
-                            &|| json!({"workspaceId":self.workspace,"revision":self.revision,"method":route.method,"path":route.path,"direction":"definition","confidence":if route.dynamic||route.method=="ANY"||route.path.contains("${"){"inferred"}else{"exact"},"uri":uri,"range":{"start":{"line":route.line,"character":route.col},"end":{"line":route.line,"character":route.end}}}),
+                            &|| json!({"workspaceId":self.workspace,"revision":self.revision,"method":route.method,"path":route.path,"direction":"definition","confidence":route.confidence(),"uri":uri,"range":{"start":{"line":route.line,"character":route.col},"end":{"line":route.line,"character":route.end}}}),
                         );
                     }
                 }

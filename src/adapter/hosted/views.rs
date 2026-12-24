@@ -608,6 +608,8 @@ fn method_key(
     Some((args, canonical(file, &ret, env, types)?))
 }
 fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Relation> {
+    #[cfg(test)]
+    let _binding = crate::route_probe::start("relation_binding");
     use RelationKind::*;
     let mut types = BTreeMap::new();
     for f in files {

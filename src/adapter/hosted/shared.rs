@@ -160,8 +160,12 @@ impl Shared {
         c: &Cancellation,
         part: Section,
     ) -> Result<T> {
+        #[cfg(test)]
+        let fetch = crate::route_probe::start("core_view_and_facts");
         let view = self.session.view(&self.analysis, uri)?;
         let facts = self.session.facts(&view, c)?;
+        #[cfg(test)]
+        drop(fetch);
         let bytes = facts.as_slice();
         let header = bytes.first_chunk::<8>().ok_or(Error::Invalid)?;
         let end = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;

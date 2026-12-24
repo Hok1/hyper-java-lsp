@@ -255,6 +255,9 @@ fn selective_routes() {
             serde_json::to_value(got).unwrap(),
             Value::Array(expected.clone())
         );
+        let mut filtered = r.clone();
+        filtered.query = Some("/base/p0".into());
+        assert_eq!(p.routes(&h, &filtered, &c).unwrap().len(), 2);
         // Upgrading a legacy projection to a full Unit must not hide other files.
         // Shared declarations in a mapped file must reuse the original syntax parse.
         let mut doc = r.clone();

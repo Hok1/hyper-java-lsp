@@ -267,6 +267,24 @@ fn run_pairs(shared: bool) {
                 ("deleteRoleById(Long)", 137, 15, 343, 15),
             ],
         ),
+        (
+            "mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-common/src/main/java/com/macro/mall/common/service",
+            "RedisService",
+            "RedisServiceImpl",
+            [
+                ("del(String)", 30, 12, 35, 19),
+                ("del(List<String>)", 35, 9, 40, 16),
+            ],
+        ),
+        (
+            "RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-system/src/main/java/com/ruoyi/system/service",
+            "ISysMenuService",
+            "SysMenuServiceImpl",
+            [
+                ("selectMenuList(Long)", 21, 25, 62, 25),
+                ("selectMenuList(SysMenu,Long)", 30, 25, 74, 25),
+            ],
+        ),
     ] {
         let paths = [
             format!("{dir}/{api}.java"),

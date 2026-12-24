@@ -44,30 +44,46 @@ impl JavaProvider {
         r: &Request,
         c: &Cancellation,
     ) -> Result<Vec<hyper_lsp_core::Route>> {
-        if r.operation != Operation::Routes || r.query.is_none() {
+        use hyper_lsp_core::{Direction, Position, Range, Route};
+        if r.operation != Operation::Routes {
             return Err(Error::Invalid);
         }
+        let query = r.query.as_deref().ok_or(Error::Invalid)?;
         self.with_engine(h, r, c, |engine| {
-            let mut req = serde_json::to_value(r).map_err(|_| Error::Invalid)?;
-            req["cursor"] = Value::Null;
-            req["limit"] = 200.into();
+            // with_engine has already selected this session's authorized snapshots.
+            // Core paginates the complete batch. Avoid a JSON round trip per page.
             let mut facts = Vec::new();
-            loop {
-                let mut page = engine.search(&req, &|| c.cancelled(), usize::MAX, None, true);
-                if c.cancelled() {
-                    return Err(Error::Cancelled);
+            for (uri, unit) in &engine.files {
+                for route in &unit.routes {
+                    if c.cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if !route.matches_path(query) {
+                        continue;
+                    }
+                    let line = u32::try_from(route.line).map_err(|_| Error::Invalid)?;
+                    let position = |column| -> Result<Position> {
+                        Ok(Position {
+                            line,
+                            character: u32::try_from(column).map_err(|_| Error::Invalid)?,
+                        })
+                    };
+                    facts.push(Route {
+                        workspace_id: engine.workspace.clone(),
+                        revision: engine.revision,
+                        method: route.method.clone(),
+                        path: route.path.clone(),
+                        direction: Direction::Definition,
+                        confidence: route.confidence(),
+                        uri: uri.clone(),
+                        range: Range {
+                            start: position(route.col)?,
+                            end: position(route.end)?,
+                        },
+                    });
                 }
-                if page["status"] != "ok" {
-                    return Err(Error::Invalid);
-                }
-                let batch: Vec<hyper_lsp_core::Route> =
-                    serde_json::from_value(page["items"].take()).map_err(|_| Error::Invalid)?;
-                facts.extend(batch);
-                if page["nextCursor"].is_null() {
-                    return Ok(facts);
-                }
-                req["cursor"] = page["nextCursor"].take();
             }
+            Ok(facts)
         })
     }
     fn run(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Page> {
