@@ -1,6 +1,6 @@
 # hyper-java-lsp
 
-Rust 实现的离线 Java 导航服务，提供 `hyper_java_lsp` 库和 `hyper-java-lsp` 可执行程序。当前版本 0.1.0，MIT，禁止 Cargo 发布。详见[共享 Core 接入与实测回执](docs/core-handoff.md)。
+Rust 实现的离线 Java 导航服务，提供 `hyper_java_lsp` 库和 `hyper-java-lsp` 可执行程序。当前版本 0.1.1，MIT，禁止 Cargo 发布。详见[共享事实与可选持久化](docs/persisted-facts.md)。
 
 ## 构建和验证
 

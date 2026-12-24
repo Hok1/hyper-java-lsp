@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 from release_smoke import smoke
+from manifest import source_archive
 import urllib.request
 
 
@@ -64,6 +65,7 @@ def main():
     stem = f"hyper-java-lsp-v{version}-{target}"
     out = Path("dist")
     out.mkdir(exist_ok=True)
+    (out / f"hyper-java-lsp-v{version}-source.tar.gz").write_bytes(source_archive(sha, version))
     files = {"LICENSE": Path("LICENSE").read_bytes(), "NOTICE": notices(meta["packages"])}
     info = dict(version=version, commit=sha, target=target, core=revision,
                 rustc=output("rustc", "--version"), features=[], profiles={})

@@ -34,6 +34,19 @@ pub fn from_sources(
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|e| e.to_string())?;
+    load_units(workspace, revision, root, sources, |_, src| {
+        Ok(parse(&mut parser, &src))
+    })
+}
+
+// The CLI owns one short-lived materialization; no decoded project survives the command.
+fn load_units(
+    workspace: &str,
+    revision: u64,
+    root: &str,
+    sources: impl IntoIterator<Item = Result<(String, String), String>>,
+    mut java: impl FnMut(&str, String) -> Result<Unit, String>,
+) -> Result<Provider, String> {
     let base = url::Url::parse(root).map_err(|e| e.to_string())?;
     if !root.ends_with('/')
         || base.scheme() != "file"
@@ -60,16 +73,14 @@ pub fn from_sources(
                 modules.add(uri.as_str(), src);
                 continue;
             }
-            files.insert(
-                uri.into(),
-                if config::supported(&path) {
-                    config::parse(&path, src)
-                } else if path.ends_with(".xml") {
-                    mapper(src)
-                } else {
-                    parse(&mut parser, src)
-                },
-            );
+            let unit = if config::supported(&path) {
+                config::parse(&path, src)
+            } else if path.ends_with(".xml") {
+                mapper(src)
+            } else {
+                java(uri.as_str(), source)?
+            };
+            files.insert(uri.into(), unit);
         }
     }
     modules.resolve();

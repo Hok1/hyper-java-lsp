@@ -45,10 +45,17 @@ pub struct JavaFacts {
 }
 impl JavaFacts {
     pub fn install(rt: &Runtime, working_bytes: usize) -> Result<Self> {
+        Self::install_configured(rt, working_bytes, "null")
+    }
+    /// Stable, non-secret identity for the active Java extraction configuration.
+    pub fn install_configured(rt: &Runtime, working_bytes: usize, config: &str) -> Result<Self> {
+        if config.trim().is_empty() || config.len() > 256 {
+            return Err(Error::Invalid);
+        }
         let analysis = Analysis {
             provider: "java".into(),
             version: 2,
-            config: "java:tree-sitter-java-0.23.5:null".into(),
+            config: format!("java:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -183,5 +190,35 @@ impl Shared {
     pub(super) fn declarations(&self, doc: Document, c: &Cancellation) -> Result<views::File> {
         let file: views::File = self.read(&doc.uri, c, Section::Declarations)?;
         Ok(file.bind(doc))
+    }
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+impl JavaFacts {
+    /// One-shot command adapter. Only trusted, freshly read saved sources are accepted.
+    pub fn load_saved(
+        &self,
+        rt: &Runtime,
+        root: &str,
+        workspace: &str,
+        revision: u64,
+        sources: impl IntoIterator<Item = std::result::Result<(String, String), String>>,
+    ) -> std::result::Result<crate::Provider, String> {
+        let session = rt.session("java-cli").map_err(|e| format!("{e:?}"))?;
+        let p = self.provider(session);
+        let shared = p.shared.as_ref().ok_or("session")?;
+        let c = Cancellation::default();
+        crate::adapter::load_units(workspace, revision, root, sources, |uri, text| {
+            rt.apply(&[hyper_lsp_core::Change::Saved {
+                uri: uri.into(),
+                text: text.into(),
+            }])
+            .map_err(|e| format!("{e:?}"))?;
+            let mut unit = shared.unit(uri, &c).map_err(|e| format!("{e:?}"))?;
+            unit.routes = shared
+                .read(uri, &c, Section::Routes)
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(unit)
+        })
     }
 }

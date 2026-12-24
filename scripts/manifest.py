@@ -10,6 +10,11 @@ import tomllib
 TARGETS = ("x86_64-pc-windows-msvc",)
 
 
+def source_archive(commit, version):
+    return subprocess.check_output(["git", "archive", "--format=tar.gz",
+                                    f"--prefix=hyper-java-lsp-{version}/", commit])
+
+
 def manifest(tag):
     package = tomllib.loads(Path("Cargo.toml").read_text())["package"]
     name, version = package["name"], package["version"]
@@ -44,6 +49,15 @@ def manifest(tag):
                 raise ValueError("CLI mismatch")
         assets.append(dict(name=path.name, target=target, bytes=size, sha256=digest))
         reports[target] = report["profiles"]
+    src = dist / f"{name}-v{version}-source.tar.gz"
+    if list(dist.glob("*.tar.gz")) != [src] or src.read_bytes() != source_archive(commit, version):
+        raise ValueError("Source mismatch")
+    with tarfile.open(src, "r:gz") as bundle:
+        prefix = f"{name}-{version}/"
+        if tomllib.loads(bundle.extractfile(prefix + "Cargo.toml").read().decode())["package"] != package:
+            raise ValueError("Source version mismatch")
+    assets.append(dict(name=src.name, target="source", bytes=src.stat().st_size,
+                       sha256=sha256(src.read_bytes()).hexdigest()))
     result = dict(crate=name, version=version, tag=tag, sdk_pin=core, commit=commit,
                   assets=assets, measurements=reports)
     meta = dist / "manifest.json"

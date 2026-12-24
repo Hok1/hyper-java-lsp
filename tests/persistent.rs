@@ -1,0 +1,168 @@
+#![cfg(all(windows, feature = "persistent"))]
+use hyper_java_lsp::JavaFacts;
+use hyper_lsp_core::{hosted::Hosted, shared::Runtime, *};
+use serde_json::Value;
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+struct Cache(PathBuf);
+impl Cache {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "java-facts-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn open(&self, scope: &str) -> Result<Runtime> {
+        Runtime::open_cached(
+            scope,
+            "file:///fixture/",
+            Arc::new(Budget::new(32_000_000)),
+            &self.0,
+            8_000_000,
+        )
+    }
+}
+impl Drop for Cache {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+#[test]
+fn cli_restart() {
+    let dir = Cache::new();
+    let root = std::fs::canonicalize("tests/sample").unwrap();
+    let mut r =
+        serde_json::from_str::<Value>(include_str!("../docs/fixtures.json")).unwrap()["request"]
+            .take();
+    r["document"]["uri"] = url::Url::from_directory_path(&root)
+        .unwrap()
+        .join("app/src/main/java/Caller.java")
+        .unwrap()
+        .to_string()
+        .into();
+    let req = dir.0.join("query.json");
+    std::fs::write(&req, r.to_string()).unwrap();
+    for (cmd, parses, hits) in [("index", 3, 0), ("query", 0, 3)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hyper-java-lsp"))
+            .arg(cmd)
+            .arg("--root")
+            .arg(&root)
+            .arg("--cache-dir")
+            .arg(&dir.0)
+            .args(["--scope", "W1", "--json", "--request"])
+            .arg(&req)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["status"], "ok");
+        if cmd == "query" {
+            assert_eq!(result["items"][0]["range"]["start"]["character"], 21);
+        }
+        let stats: Value = serde_json::from_slice(&out.stderr).expect("cache statistics");
+        assert_eq!(stats["parses"], parses);
+        assert_eq!(stats["hits"], hits);
+    }
+}
+#[test]
+fn real_provider_restart() {
+    let dir = Cache::new();
+    let uri = "file:///fixture/Api.java";
+    for (round, expected) in [1, 0, 1, 1, 1, 0].into_iter().enumerate() {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install_configured(
+            &rt,
+            4_000_000,
+            if round >= 4 { "changed" } else { "null" },
+        )
+        .unwrap();
+        let text = if round < 2 {
+            "interface Api {void run(Long id);}"
+        } else {
+            "interface Api {void run(String id);}"
+        };
+        rt.apply(&[Change::Saved {
+            uri: uri.into(),
+            text: text.into(),
+        }])
+        .unwrap();
+        let mut sessions = vec![];
+        for id in ["A", "B"] {
+            let p = java.provider(rt.session(id).unwrap());
+            let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+            let epoch = || h.revision();
+            let v = Hosted::new(&h, id, &epoch, Some(&p));
+            let q = v.query(
+                id,
+                Document {
+                    uri: uri.into(),
+                    version: 1,
+                },
+                None,
+                10,
+            );
+            let c = Cancellation::default();
+            c.cancel();
+            assert_eq!(v.structure(&q, &c).status, Status::Cancelled);
+            let page = v.structure(&q, &Cancellation::default());
+            assert_eq!(
+                page.items[1].signature.as_deref(),
+                Some(if round < 2 {
+                    "run(Long)"
+                } else {
+                    "run(String)"
+                })
+            );
+            sessions.push((p, h));
+        }
+        assert_eq!(java.parses(), expected);
+        let stats = rt.cache_stats().unwrap();
+        assert_eq!(stats.hits, 1 - expected as u64);
+        assert_eq!(stats.writes, expected as u64);
+        if round == 0 {
+            rt.apply(&[Change::Edit {
+                session: "A".into(),
+                document: Document {
+                    uri: uri.into(),
+                    version: 2,
+                },
+                text: "class SecretUnsavedDraft{}".into(),
+            }])
+            .unwrap();
+            let (p, h) = &sessions[0];
+            let epoch = || h.revision();
+            let v = Hosted::new(h, "A", &epoch, Some(p));
+            let q = v.query(
+                "draft",
+                Document {
+                    uri: uri.into(),
+                    version: 2,
+                },
+                None,
+                10,
+            );
+            assert_eq!(
+                v.structure(&q, &Cancellation::default()).items[0].name,
+                "SecretUnsavedDraft"
+            );
+            assert_eq!(rt.cache_stats().unwrap().writes, 1);
+        }
+        if round == 2 {
+            rt.invalidate(java.analysis(), &[uri]).unwrap();
+        }
+    }
+    assert!(matches!(dir.open("other-worktree"), Err(Error::Denied)));
+    let rt = dir.open("W").unwrap();
+    rt.try_revoke().unwrap();
+    assert!(rt.session("X").is_err());
+}

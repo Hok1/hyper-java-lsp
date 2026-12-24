@@ -69,7 +69,20 @@ fn timing() {
     let mut runtime = None;
     let mut facts = None;
     let p = if shared {
-        let rt = Runtime::new("W1", "file:///fixture/", b.clone()).unwrap();
+        let memory = || Runtime::new("W1", "file:///fixture/", b.clone()).unwrap();
+        #[cfg(all(windows, feature = "persistent"))]
+        let rt = std::env::var_os("ROUTE_DB").map_or_else(memory, |dir| {
+            Runtime::open_cached(
+                "W1",
+                "file:///fixture/",
+                b.clone(),
+                Path::new(&dir),
+                16_000_000,
+            )
+            .unwrap()
+        });
+        #[cfg(not(all(windows, feature = "persistent")))]
+        let rt = memory();
         let j = JavaFacts::install(&rt, 4_000_000).unwrap();
         rt.apply(&[Change::Rescan { files }]).unwrap();
         let p = j.provider(rt.session("S1").unwrap());
@@ -89,6 +102,9 @@ fn timing() {
     for step in ["cold", "hot", "edit"] {
         let t = Instant::now();
         if step == "edit" {
+            if std::env::var_os("ROUTE_SKIP_EDIT").is_some() {
+                break;
+            }
             let change = Change::Saved {
                 uri: uri.clone(),
                 text: edited.as_str().into(),
@@ -132,6 +148,14 @@ fn timing() {
     p.release(&h, None, "done");
     drop(h);
     drop(p);
+    #[cfg(all(windows, feature = "persistent"))]
+    if let Some(s) = runtime.as_ref().and_then(|r| r.cache_stats().ok()) {
+        println!(
+            "hits={} writes={} db={}",
+            s.hits, s.writes, s.database_bytes
+        );
+    }
+    drop(runtime);
     assert_eq!(b.in_use(), 0);
     println!(
         "METRIC {}",
