@@ -398,3 +398,25 @@ fn worktree_binding_and_release() {
     assert!(late.items.is_empty());
     assert!(matches!(late.status, Status::Error | Status::Stale));
 }
+
+#[test]
+fn parameterized_return_through_reordered_supertypes() {
+    let edges = overrides(
+        "import java.util.List;
+         interface Pair<A,B>{}
+         class Swap<X,Y> implements Pair<Y,List<X>>{}
+         class Leaf extends Swap<Long,String>{}
+         interface Factory<T>{ Pair<String,List<T>> get(T id); }
+         class Good implements Factory<Long>{
+             public Leaf get(Long id){return null;}
+             public Leaf get(String id){return null;}
+         }
+         class Wrong implements Factory<Integer>{
+             public Leaf get(Integer id){return null;}
+         }",
+    );
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert!(edges[0].0.contains("class:Good/"));
+    assert!(edges[0].0.ends_with("get(Long)"));
+    assert!(edges[0].1.ends_with("get(T)"));
+}
