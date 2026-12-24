@@ -206,3 +206,43 @@ fn route_restart_changes_only_one_saved_file() {
         p.release(&h, None, "done");
     }
 }
+
+#[test]
+fn released_routes_require_fresh_saved_input() {
+    let dir = Cache::new();
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("A").unwrap();
+    let p = java.provider(session.clone());
+    let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+    let cancel = Cancellation::default();
+    let uri = "file:///fixture/Api.java";
+    let mut req: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","operation":"routes","query":"/","workspaceId":"W",
+        "sessionId":"A","revision":h.revision(),"requestId":"batch","limit":200
+    }))
+    .unwrap();
+    for (path, parses, hits) in [("/list", 1, 0), ("/list", 1, 1), ("/changed", 2, 1)] {
+        let text = format!(r#"class Api {{ @GetMapping("{path}") void list(){{}} }}"#);
+        let size = text.len();
+        rt.apply(&[Change::Saved {
+            uri: uri.into(),
+            text: text.into(),
+        }])
+        .unwrap();
+        req.revision = session.revision();
+        let rows = p.routes(&h, &req, &cancel).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, path);
+        assert_eq!(java.parses(), parses);
+        assert_eq!(rt.cache_stats().unwrap().hits, hits);
+        assert_eq!(
+            rt.release_saved(&session, req.revision, &[uri], &cancel),
+            Ok(size)
+        );
+        assert!(matches!(p.routes(&h, &req, &cancel), Err(Error::Stale)));
+        req.revision = session.revision();
+        assert!(p.routes(&h, &req, &cancel).unwrap().is_empty());
+    }
+    p.release(&h, None, "done");
+}

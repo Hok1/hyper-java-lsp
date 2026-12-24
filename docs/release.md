@@ -36,10 +36,10 @@ tag at the tested SHA. Existing refs are never moved. If uploading fails after
 tag creation, inspect the tag and draft before recovery. Do not overwrite assets.
 
 ~~~sh
-gh workflow run publish.yml --ref main -f tag=v0.1.2 -f run_id=RUN_ID
-gh release download v0.1.2 -R Hok1/hyper-java-lsp
+gh workflow run publish.yml --ref main -f tag=v0.1.3 -f run_id=RUN_ID
+gh release download v0.1.3 -R Hok1/hyper-java-lsp
 sha256sum -c SHA256SUMS
-gh attestation verify hyper-java-lsp-v0.1.2-x86_64-pc-windows-msvc.tar.xz -R Hok1/hyper-java-lsp
+gh attestation verify hyper-java-lsp-v0.1.3-x86_64-pc-windows-msvc.tar.xz -R Hok1/hyper-java-lsp
 ~~~
 
 The GitHub provenance covers the archive. No Windows Authenticode signature is claimed.
