@@ -38,6 +38,8 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
     let mut prefixes = HashMap::new();
     let mut package = "";
     let mut imports = HashMap::new();
+    let mut constructors = Vec::new();
+    let mut shadowed = std::collections::HashSet::new();
     let mut static_imports = HashMap::new();
     for d in children(tree.root_node()) {
         let value = text(d).trim_end_matches(';').trim();
@@ -53,7 +55,10 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                     .insert(owner);
                 continue;
             }
-            imports.insert(i.rsplit('.').next().unwrap(), i);
+            let short = i.rsplit('.').next().unwrap();
+            if imports.insert(short, i).is_some() {
+                shadowed.insert(short);
+            }
         }
     }
     let qualify_name = |t: &str| -> String {
@@ -128,12 +133,20 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
             }
         }
         let name = field(n, "name");
+        if n.kind() == "type_parameter"
+            && let Some(id) = n.named_child(0)
+        {
+            shadowed.insert(text(id));
+        }
         match n.kind() {
             "class_declaration"
             | "interface_declaration"
             | "record_declaration"
             | "enum_declaration" => {
                 let short = name.map(text).unwrap_or_default();
+                if imports.contains_key(short) {
+                    shadowed.insert(short);
+                }
                 owner = if owner.is_empty() {
                     if package.is_empty() {
                         short.to_owned()
@@ -705,6 +718,20 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                                     if !call {
                                         return qualify(field(v, "type").map(text).unwrap_or("?"));
                                     }
+                                    if v.kind() == "object_creation_expression"
+                                        && !unit.syntax_gap
+                                        && !ctor
+                                        && target == owner
+                                        && field(n, "object").is_none()
+                                        && v.child(0).is_some_and(|first| first.kind() == "new")
+                                        && !text(v).contains('{')
+                                        && let Some(ty) = field(v, "type")
+                                            .filter(|t| t.kind() == "type_identifier")
+                                        && let Some(imported) = imports.get(text(ty))
+                                    {
+                                        constructors.push((unit.sites.len(), position, text(ty)));
+                                        return (*imported).to_owned();
+                                    }
                                     match v.kind() {
                                         "decimal_integer_literal"
                                             if text(v).ends_with(['L', 'l']) =>
@@ -736,6 +763,25 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
         }
         for c in children(n).into_iter().rev() {
             stack.push((c, owner.clone()))
+        }
+    }
+    // Only strengthen an implicit receiver when its complete signature is declared
+    // locally. Retain the old unknown argument for widening and external calls.
+    if !constructors.is_empty() {
+        let signatures: std::collections::HashSet<_> = unit
+            .sites
+            .iter()
+            .filter(|m| !m.call && m.kind == "method")
+            .map(|m| (&m.owner, &m.name, &m.args))
+            .collect();
+        constructors.retain(|(idx, _, short)| {
+            let call = &unit.sites[*idx];
+            shadowed.contains(short)
+                || call.args.iter().any(|a| a == "?")
+                || !signatures.contains(&(&call.owner, &call.name, &call.args))
+        });
+        for (idx, pos, _) in constructors {
+            unit.sites[idx].args[pos] = "?".into();
         }
     }
     for spans in unit.uses.values_mut() {
