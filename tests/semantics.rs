@@ -214,3 +214,18 @@ fn type_references() {
     let a=p.query(&json!({"contract":"H1","operation":"references","workspaceId":"W","sessionId":"S","revision":1,"requestId":"1","includeDeclaration":false,"document":{"uri":"file:///src/C.java","version":1},"position":{"line":0,"character":10}}));
     assert_eq!(a["items"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn local_constructor_argument_disambiguates_overload() {
+    let docs = json!({"Service.java":"import model.Menu; class Service {
+        void list(Long id){ list(new Menu(), id); }
+        void list(fake.Menu m, Long id){}
+        void list(Menu m, Long id){}
+        void fallback(Object m){}
+        void go(){ fallback(new Menu()); }
+    }"});
+    check(&docs, "Service.java", "list(new", "Service.java", 3);
+    let uncertain = query(&docs, "Service.java", "fallback(new");
+    assert_eq!(uncertain["status"], "partial");
+    assert_eq!(uncertain["items"][0]["confidence"], "inferred");
+}
