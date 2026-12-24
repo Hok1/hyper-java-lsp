@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import tarfile
+import tempfile
+from release_smoke import smoke
 import urllib.request
 
 
@@ -96,6 +98,10 @@ def main():
     name = stem + ".tar.xz"
     info.update(asset=name, bytes=len(smallest), sha256=digest(smallest),
                 belowTarget=len(smallest) < 1_000_000)
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(smallest), mode="r:xz") as tar:
+            tar.extractall(tmp, filter="data")
+        smoke(Path(tmp) / exe, version)
     (out / name).write_bytes(smallest)
     (out / (stem + ".json")).write_text(json.dumps(info, indent=2), encoding="utf8")
     print(json.dumps(info, indent=2))

@@ -78,3 +78,5 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 [Java G0 单查询复验、47 题直达分类与 Desktop G1 接入](docs/query-coverage.md)
 
 [Q68–70 嵌入接口与本地 Core 依赖准备](docs/hosted.md)。首次构建请运行 cargo fetch --locked。
+
+[独立 GitHub Release、构建复现与校验](docs/release.md)
