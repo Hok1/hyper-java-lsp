@@ -1,0 +1,1 @@
+<project><modelVersion>4.0.0</modelVersion><parent><groupId>demo</groupId><artifactId>sample</artifactId><version>1</version></parent><artifactId>app</artifactId><dependencies><dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency></dependencies></project>

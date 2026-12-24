@@ -1,0 +1,27 @@
+name: Java navigation checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fetch --locked
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      - run: cargo test --workspace --locked --offline
+      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
+      - run: cargo test --workspace --all-features --locked --offline
+      - run: cargo build --release --locked --offline --lib --bins --examples
+      - shell: bash
+        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: java-smoke-${{ matrix.os }}
+          path: smoke.json

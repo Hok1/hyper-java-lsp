@@ -1,0 +1,772 @@
+use super::*;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+pub struct Provider {
+    modules: maven::Modules,
+    generation: u64,
+    overlays: HashMap<String, HashMap<String, (u64, Unit)>>,
+    workspace: String,
+    revision: u64,
+    files: BTreeMap<String, Unit>,
+}
+pub fn create_provider(
+    workspace: &str,
+    revision: u64,
+    root: &str,
+    docs: &Value,
+) -> Result<Provider, String> {
+    let sources = docs
+        .as_object()
+        .ok_or("documents")?
+        .iter()
+        .map(|(path, v)| Ok((path.clone(), v.as_str().ok_or("source")?.to_owned())));
+    from_sources(workspace, revision, root, sources)
+}
+/// Consumes one authorized, root-relative UTF-8 source at a time.
+pub fn from_sources(
+    workspace: &str,
+    revision: u64,
+    root: &str,
+    sources: impl IntoIterator<Item = Result<(String, String), String>>,
+) -> Result<Provider, String> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .map_err(|e| e.to_string())?;
+    let base = url::Url::parse(root).map_err(|e| e.to_string())?;
+    if !root.ends_with('/')
+        || base.scheme() != "file"
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err("invalid root".into());
+    }
+    let mut modules = maven::Modules::default();
+    let mut files = BTreeMap::new();
+    for entry in sources {
+        let (path, source) = entry?;
+        if config::supported(&path) || path.ends_with(".java") || path.ends_with(".xml") {
+            if path.contains(['\\', ':']) || path.split('/').any(|t| matches!(t, "" | "." | "..")) {
+                return Err("invalid path".into());
+            }
+            let mut uri = base.clone();
+            uri.path_segments_mut()
+                .map_err(|_| "invalid root")?
+                .pop_if_empty()
+                .extend(path.split('/'));
+            let src = source.as_str();
+            if uri.as_str().ends_with("/pom.xml") {
+                modules.add(uri.as_str(), src);
+                continue;
+            }
+            files.insert(
+                uri.into(),
+                if config::supported(&path) {
+                    config::parse(&path, src)
+                } else if path.ends_with(".xml") {
+                    mapper(src)
+                } else {
+                    parse(&mut parser, src)
+                },
+            );
+        }
+    }
+    modules.resolve();
+    Ok(Provider {
+        modules,
+        generation: 0,
+        overlays: HashMap::new(),
+        workspace: workspace.into(),
+        revision,
+        files,
+    })
+}
+impl Provider {
+    /// Replace a base document only after the host has read back its saved contents.
+    pub fn confirm_saved(&mut self, uri: &str, text: &str) -> Result<u64, String> {
+        let base = self.files.get_mut(uri).ok_or("outside snapshot")?;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|e| e.to_string())?;
+        *base = if config::supported(uri) {
+            config::parse(uri, text)
+        } else if uri.ends_with(".xml") {
+            mapper(text)
+        } else {
+            parse(&mut parser, text)
+        };
+        self.revision += 1;
+        self.generation += 1;
+        Ok(self.revision)
+    }
+    pub fn contains(&self, uri: &str) -> bool {
+        self.files.contains_key(uri)
+    }
+    pub fn change(
+        &mut self,
+        session: &str,
+        uri: &str,
+        version: u64,
+        source: &str,
+    ) -> Result<(), String> {
+        if !self.files.contains_key(uri) {
+            return Err("outside snapshot".into());
+        }
+        let entries = self.overlays.entry(session.into()).or_default();
+        if entries.get(uri).is_some_and(|(v, _)| *v >= version) {
+            return Err("stale".into());
+        }
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|e| e.to_string())?;
+        self.generation += 1;
+        entries.insert(
+            uri.into(),
+            (
+                version,
+                if config::supported(uri) {
+                    config::parse(uri, source)
+                } else if uri.ends_with(".xml") {
+                    mapper(source)
+                } else {
+                    parse(&mut parser, source)
+                },
+            ),
+        );
+        Ok(())
+    }
+    pub fn close(&mut self, session: &str, uri: &str) {
+        if let Some(entries) = self.overlays.get_mut(session) {
+            if entries.remove(uri).is_some() {
+                self.generation += 1;
+            }
+            if entries.is_empty() {
+                self.overlays.remove(session);
+            }
+        }
+    }
+    pub fn query(&self, r: &Value) -> Value {
+        self.query_with(r, &AtomicBool::new(false), usize::MAX)
+    }
+    pub fn query_with(&self, r: &Value, cancel: &AtomicBool, remaining: usize) -> Value {
+        self.search(
+            r,
+            &|| cancel.load(Ordering::Relaxed),
+            remaining,
+            None,
+            false,
+        )
+    }
+    /// Search one host-authorized source entry for this definition request only.
+    /// The host supplies the bytes and the trusted URI. No filesystem lookup occurs.
+    #[cfg(feature = "sources-jar")]
+    pub fn query_with_source(
+        &self,
+        r: &Value,
+        uri: &str,
+        archive: &[u8],
+        limit: usize,
+    ) -> Result<Value, String> {
+        use std::io::{Cursor, Read};
+        let local = self.query(r);
+        if r["operation"] != "definition"
+            || local["status"] != "partial"
+            || local["items"] != json!([])
+            || !r["cursor"].is_null()
+        {
+            return Ok(local);
+        }
+        let (base, path) = uri
+            .strip_prefix("jar:")
+            .and_then(|s| s.split_once("!/"))
+            .ok_or("invalid entry")?;
+        if !base.starts_with("file:///")
+            || !path.ends_with(".java")
+            || path.contains(['%', ':', '\\', '#', '?'])
+            || path.split('/').any(|s| matches!(s, "." | ".." | ""))
+        {
+            return Err("invalid entry".into());
+        }
+        if archive.len() > 32 * 1024 * 1024 {
+            return Err("budgetExceeded".into());
+        }
+        let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| "invalid archive")?;
+        let entry = zip.by_name(path).map_err(|_| "missing source")?;
+        let limit = limit.min(2 * 1024 * 1024) as u64;
+        if entry.size() > limit {
+            return Err("budgetExceeded".into());
+        }
+        let mut text = String::new();
+        entry
+            .take(limit + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| "invalid source")?;
+        if text.len() as u64 > limit {
+            return Err("budgetExceeded".into());
+        }
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|e| e.to_string())?;
+        let unit = parse(&mut parser, &text);
+        Ok(self.search(
+            r,
+            &|| false,
+            usize::MAX,
+            Some((&uri.to_owned(), &unit)),
+            false,
+        ))
+    }
+    fn search(
+        &self,
+        r: &Value,
+        cancel: &dyn Fn() -> bool,
+        mut remaining: usize,
+        extra: Option<(&String, &Unit)>,
+        hosted: bool,
+    ) -> Value {
+        let stop = |status: &str| json!({"contract":"H1","requestId":r["requestId"],"workspaceId":r["workspaceId"],"sessionId":r["sessionId"],"revision":r["revision"],"status":status,"complete":false,"nextCursor":null,"items":[]});
+        if r["contract"] != "H1"
+            || !matches!(
+                r["operation"].as_str(),
+                Some(
+                    "typeDefinition"
+                        | "hover"
+                        | "workspaceSymbol"
+                        | "documentSymbol"
+                        | "routes"
+                        | "definition"
+                        | "implementation"
+                        | "references"
+                )
+            )
+        {
+            return stop("unsupported");
+        }
+        if r["sessionId"].as_str().is_none_or(str::is_empty) || r["requestId"].is_null() {
+            return stop("error");
+        }
+        if r["revision"] != self.revision || r["workspaceId"] != self.workspace {
+            return stop("stale");
+        }
+        if cancel() {
+            return stop("cancelled");
+        }
+        if !matches!(r["operation"].as_str(), Some("workspaceSymbol" | "routes"))
+            && r["document"]["uri"]
+                .as_str()
+                .is_none_or(|u| !self.files.contains_key(u))
+        {
+            return stop("error");
+        }
+        let session = self
+            .overlays
+            .get(r["sessionId"].as_str().unwrap_or_default());
+        let overlay = |u: &str| session.and_then(|m| m.get(u));
+        let current = |u: &str| overlay(u).map(|(_, f)| f).or_else(|| self.files.get(u));
+        if !hosted
+            && let Some(uri) = r["document"]["uri"].as_str()
+            && r["document"]["version"] != overlay(uri).map_or(1, |(v, _)| *v)
+        {
+            return stop("stale");
+        }
+        let visible = || {
+            self.files
+                .iter()
+                .map(|(uri, base)| (uri, overlay(uri).map_or(base, |(_, unit)| unit)))
+                .chain(extra)
+        };
+        let mut inferred = false;
+        let mut items: Vec<Value> = vec![];
+        let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.generation.hash(&mut hash);
+        for key in [
+            "workspaceId",
+            "revision",
+            "sessionId",
+            "operation",
+            "query",
+            "document",
+            "position",
+            "includeDeclaration",
+            "limit",
+        ] {
+            r[key].hash(&mut hash)
+        }
+        let tag = format!("{:x}-", hash.finish());
+        let offset = if r["cursor"].is_null() {
+            0
+        } else if let Some(i) = r["cursor"]
+            .as_str()
+            .and_then(|s| s.strip_prefix(&tag))
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            i
+        } else {
+            return stop("stale");
+        };
+        let mut total = 0;
+        let mut emit = |item: &dyn Fn() -> Value| {
+            if total >= offset && items.len() < limit {
+                items.push(item())
+            }
+            total += 1;
+        };
+        let pos = &r["position"];
+        let col = pos["character"].as_u64().unwrap_or(u64::MAX) as usize;
+        if matches!(
+            r["operation"].as_str(),
+            Some("workspaceSymbol" | "documentSymbol")
+        ) {
+            let q = r["query"].as_str().unwrap_or_default().to_lowercase();
+            for (uri, f) in visible() {
+                if r["operation"] == "documentSymbol" && r["document"]["uri"] != *uri {
+                    continue;
+                }
+                for x in &f.sites {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if remaining == 0 {
+                        return stop("budgetExceeded");
+                    }
+                    remaining -= 1;
+                    if !x.call && x.name.to_lowercase().contains(&q) {
+                        emit(
+                            &|| json!({"uri":uri,"name":x.name,"kind":x.kind,"detail":x.owner.as_ref(),"confidence":"exact","providerId":"java","range":{"start":{"line":x.line,"character":x.col},"end":{"line":x.line,"character":x.end}}}),
+                        );
+                    }
+                }
+            }
+        } else if r["operation"] == "routes" {
+            for (uri, f) in visible() {
+                for route in &f.routes {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if remaining == 0 {
+                        return stop("budgetExceeded");
+                    }
+                    remaining -= 1;
+                    if route.path.contains(r["query"].as_str().unwrap_or_default()) {
+                        emit(
+                            &|| json!({"workspaceId":self.workspace,"revision":self.revision,"method":route.method,"path":route.path,"direction":"definition","confidence":if route.dynamic||route.method=="ANY"||route.path.contains("${"){"inferred"}else{"exact"},"uri":uri,"range":{"start":{"line":route.line,"character":route.col},"end":{"line":route.line,"character":route.end}}}),
+                        );
+                    }
+                }
+            }
+        } else if let Some((source, index, hit)) = r["document"]["uri"]
+            .as_str()
+            .and_then(current)
+            .and_then(|f| {
+                f.sites
+                    .iter()
+                    .enumerate()
+                    .find(|(_, x)| {
+                        pos["line"] == x.line && (x.col as usize..x.end as usize).contains(&col)
+                    })
+                    .map(|(i, x)| (f, i, std::borrow::Cow::Borrowed(x)))
+                    .or_else(|| {
+                        f.type_hit(pos["line"].as_u64()? as usize, col)
+                            .map(|x| (f, usize::MAX, std::borrow::Cow::Owned(x)))
+                    })
+            })
+        {
+            let mut hit = hit;
+            for (site, pos, owner, name) in &source.nested {
+                if *site != index {
+                    continue;
+                }
+                let mut returns = Vec::new();
+                for (uri, f) in visible() {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if !self
+                        .modules
+                        .visible(r["document"]["uri"].as_str().unwrap(), uri)
+                    {
+                        continue;
+                    }
+                    for (i, m) in f.sites.iter().enumerate() {
+                        if remaining == 0 {
+                            return stop("budgetExceeded");
+                        }
+                        remaining -= 1;
+                        if !m.call
+                            && m.kind == "method"
+                            && m.owner.as_ref() == owner
+                            && m.name == *name
+                            && m.args.is_empty()
+                            && let Some(t) = f.type_at(i)
+                        {
+                            returns.push(t.as_str())
+                        }
+                    }
+                }
+                if let [ty] = returns.as_slice() {
+                    hit.to_mut().args[*pos] = ty.to_string();
+                }
+            }
+            let hit = hit.as_ref();
+            let mut resolved = hit.owner.as_ref();
+            let competing = source.competing_imports.get(&index);
+            inferred |= competing.is_some();
+            let chain = source.chains.get(&index);
+            let builder = hit.call
+                && r["operation"] == "definition"
+                && (chain.is_some_and(|v| {
+                    v.last()
+                        .is_some_and(|step| step.name == "builder" && step.arity == 0)
+                }) || hit.name == "builder" && chain.is_none())
+                && visible().any(|(_, f)| {
+                    f.builders.iter().any(|s| s == hit.owner.as_ref())
+                        && !f.sites.iter().any(|v| {
+                            v.kind == "method"
+                                && !v.call
+                                && v.owner == hit.owner
+                                && v.name == "builder"
+                        })
+                });
+            if let Some(chain) = chain.filter(|_| !builder) {
+                for step in chain.iter().rev() {
+                    if let Some((base, args)) =
+                        resolved.strip_suffix('>').and_then(|s| s.split_once('<'))
+                    {
+                        match (base, step.name.as_str(), step.arity) {
+                            (
+                                "java.util.List" | "java.util.ArrayList" | "java.util.LinkedList",
+                                "get",
+                                1,
+                            )
+                            | ("java.util.Optional", "get", 0) => {
+                                resolved = args;
+                                continue;
+                            }
+                            ("java.util.Map" | "java.util.HashMap", "get", 1)
+                                if args.contains(',') =>
+                            {
+                                resolved = args.split_once(',').unwrap().1;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut targets = vec![];
+                    for (u, f) in visible() {
+                        if cancel() {
+                            return stop("cancelled");
+                        }
+                        if !self
+                            .modules
+                            .visible(r["document"]["uri"].as_str().unwrap(), u)
+                        {
+                            continue;
+                        }
+
+                        for (i, method) in f.sites.iter().enumerate() {
+                            if remaining == 0 {
+                                return stop("budgetExceeded");
+                            }
+                            remaining -= 1;
+                            if !method.call
+                                && method.kind == "method"
+                                && method.owner.as_ref() == resolved
+                                && method.name == step.name
+                                && method.args.len() == step.arity
+                                && let Some(t) = f.type_at(i)
+                            {
+                                targets.push(if t == "$argument" {
+                                    step.argument.as_deref().unwrap_or("")
+                                } else {
+                                    t.as_str()
+                                })
+                            }
+                        }
+                    }
+                    if let [t] = targets.as_slice() {
+                        resolved = t
+                    } else {
+                        resolved = "";
+                        inferred = true;
+                        break;
+                    }
+                }
+            }
+            if hit.call
+                && r["operation"] == "definition"
+                && let Some(base) = source.base.get(resolved)
+                && !source.sites.iter().any(|v| {
+                    !v.call
+                        && v.owner.as_ref() == resolved
+                        && v.name == hit.name
+                        && v.args.len() == hit.args.len()
+                })
+            {
+                resolved = base
+            }
+            let mut descendants = std::collections::HashSet::new();
+            if r["operation"] == "implementation" {
+                let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
+                for (uri, unit) in visible() {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if !self
+                        .modules
+                        .visible(uri, r["document"]["uri"].as_str().unwrap())
+                    {
+                        continue;
+                    }
+                    for (class, parents) in &unit.parents {
+                        for parent in parents {
+                            edges.entry(parent).or_default().push(class);
+                        }
+                    }
+                    for (class, parent) in &unit.base {
+                        edges.entry(parent).or_default().push(class);
+                    }
+                }
+                let mut queue = vec![resolved];
+                while let Some(owner) = queue.pop() {
+                    for &child in edges.get(owner).into_iter().flatten() {
+                        if child != resolved && descendants.insert(child) {
+                            queue.push(child)
+                        }
+                    }
+                }
+            }
+            let injection = source
+                .injections
+                .get(&index)
+                .filter(|_| r["operation"] == "definition");
+            let mut beans = Vec::new();
+            let from_xml = r["document"]["uri"].as_str().unwrap().ends_with(".xml");
+            let xml_link = matches!(hit.kind, "sql" | "resultMap");
+            let to_xml = xml_link
+                || !from_xml
+                    && !hit.call
+                    && r["operation"] == "definition"
+                    && self.files.keys().filter(|u| u.ends_with(".xml")).any(|u| {
+                        current(u).unwrap().sites.iter().any(|x| {
+                            x.kind == "statement" && x.owner == hit.owner && x.name == hit.name
+                        })
+                    });
+            for (uri, f) in visible() {
+                if uri.ends_with(".xml") != to_xml {
+                    continue;
+                }
+                if matches!(
+                    r["operation"].as_str(),
+                    Some("definition" | "typeDefinition" | "hover")
+                ) && !self
+                    .modules
+                    .visible(r["document"]["uri"].as_str().unwrap(), uri)
+                {
+                    continue;
+                }
+                if uri.contains("/src/test/")
+                    && !r["document"]["uri"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("/src/test/")
+                {
+                    continue;
+                }
+                if r["operation"] == "references"
+                    && matches!(hit.kind, "type" | "class" | "interface" | "enum" | "record")
+                    && let Some(spans) = f.uses.get(hit.owner.as_ref())
+                {
+                    for span in spans {
+                        if cancel() {
+                            return stop("cancelled");
+                        }
+                        if remaining == 0 {
+                            return stop("budgetExceeded");
+                        }
+                        remaining -= 1;
+                        emit(
+                            &|| json!({"uri":uri,"name":hit.name,"kind":"type","confidence":"exact","providerId":"java","range":{"start":{"line":span.line,"character":span.col},"end":{"line":span.line,"character":span.end}}}),
+                        );
+                    }
+                }
+                for (site_index, x) in f.sites.iter().enumerate() {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if remaining == 0 {
+                        return stop("budgetExceeded");
+                    }
+                    remaining -= 1;
+                    let matches = match r["operation"].as_str() {
+                        Some("implementation") => descendants.contains(x.owner.as_ref()),
+                        _ => {
+                            x.owner.as_ref() == resolved
+                                || competing.is_some_and(|owners| {
+                                    owners.iter().any(|v| v == x.owner.as_ref())
+                                })
+                        }
+                    };
+                    let eligible = if r["operation"] == "references" {
+                        x.call || r["includeDeclaration"] == true
+                    } else {
+                        !x.call
+                    };
+                    let generated = x.kind == "field"
+                        && hit.call
+                        && r["operation"] == "definition"
+                        && x.owner == hit.owner
+                        && f.accessors.get(&(
+                            x.owner.to_string(),
+                            hit.name.clone(),
+                            hit.args.len(),
+                        )) == Some(&x.name)
+                        && !f.sites.iter().any(|v| {
+                            !v.call
+                                && v.kind == "method"
+                                && v.owner == hit.owner
+                                && v.name == hit.name
+                                && v.args.len() == hit.args.len()
+                        });
+                    if let Some((ty, qualifier)) = injection {
+                        if let Some(bean) = f.beans.get(&site_index)
+                            && (bean.ty == *ty
+                                || f.parents.get(&bean.ty).is_some_and(|v| v.contains(ty)))
+                            && qualifier.as_ref().is_none_or(|q| *q == bean.name)
+                        {
+                            beans.push((bean.primary, uri, x));
+                        }
+                        continue;
+                    }
+                    let builder_target = builder
+                        && x.owner == hit.owner
+                        && f.builders.iter().any(|s| s == hit.owner.as_ref())
+                        && ((matches!(hit.name.as_str(), "builder" | "build")
+                            && hit.args.is_empty()
+                            && x.kind == "class")
+                            || (hit.args.len() == 1 && x.kind == "field" && x.name == hit.name));
+                    let declared_type =
+                        |kind: &str| matches!(kind, "class" | "interface" | "enum" | "record");
+                    let type_link = (hit.kind == "type" && declared_type(x.kind))
+                        || (x.kind == "type" && declared_type(hit.kind));
+                    let typed = r["operation"] == "typeDefinition";
+                    if typed
+                        && (source.type_at(index).map(String::as_str) == Some(x.owner.as_ref())
+                            || hit.kind == "type" && hit.owner == x.owner)
+                        && matches!(x.kind, "class" | "record" | "enum" | "interface")
+                        || r["operation"] == "implementation"
+                            && matches
+                            && matches!(hit.kind, "class" | "interface")
+                            && matches!(x.kind, "class" | "enum" | "record")
+                        || builder_target
+                        || generated
+                        || !builder
+                            && !typed
+                            && injection.is_none()
+                            && (type_link
+                                || x.kind == hit.kind
+                                || (hit.kind == "method" && x.kind == "statement")
+                                || (hit.kind == "statement" && x.kind == "method"))
+                            && eligible
+                            && matches
+                            && x.name == hit.name
+                            && (from_xml
+                                || to_xml
+                                || if hit.call && !x.call {
+                                    x.accepts(hit, &f.sites)
+                                } else if x.call && !hit.call {
+                                    hit.accepts(x, &source.sites)
+                                } else {
+                                    x.args == hit.args
+                                })
+                    {
+                        inferred |= x.args.iter().chain(&hit.args).any(|a| a == "?");
+                        if r["operation"] == "hover" {
+                            emit(&|| {
+                                let text = format!("{}.{}({})", x.owner, x.name, x.args.join(", "));
+                                let range = json!({"start":{"line":hit.line,"character":hit.col},"end":{"line":hit.line,"character":hit.end}});
+                                if hosted {
+                                    json!({"uri":r["document"]["uri"],"name":x.name,"kind":x.kind,"detail":text,"confidence":"exact","providerId":"java","range":range})
+                                } else {
+                                    json!({"text":text,"range":range})
+                                }
+                            });
+                            continue;
+                        }
+                        emit(
+                            &|| json!({"uri":uri,"name":x.name,"kind":x.kind,"confidence":"exact","providerId":"java","range":{"start":{"line":x.line,"character":x.col},"end":{"line":x.line,"character":x.end}}}),
+                        );
+                    }
+                }
+            }
+            if injection.is_some() {
+                if beans.iter().filter(|b| b.0).count() == 1 {
+                    beans.retain(|b| b.0)
+                }
+                inferred = beans.len() != 1;
+                for (_, uri, x) in beans {
+                    emit(
+                        &|| json!({"uri":uri,"name":x.name,"kind":x.kind,"confidence":"exact","providerId":"java","range":{"start":{"line":x.line,"character":x.col},"end":{"line":x.line,"character":x.end}}}),
+                    );
+                }
+            }
+            if hit.kind == "property" && total > 1 {
+                inferred = true
+            }
+            if total == 0
+                && (hit.call || r["operation"] == "typeDefinition")
+                && matches!(
+                    r["operation"].as_str(),
+                    Some("definition" | "hover" | "typeDefinition")
+                )
+            {
+                inferred = true
+            }
+        }
+        if (r["document"]["uri"]
+            .as_str()
+            .is_some_and(|u| u.ends_with(".xml"))
+            || items
+                .first()
+                .is_some_and(|i| i["uri"].as_str().is_some_and(|u| u.ends_with(".xml"))))
+            && total > 1
+        {
+            inferred = true
+        }
+        let mut result = json!({"contract":"H1","requestId":r["requestId"],"workspaceId":r["workspaceId"],"sessionId":r["sessionId"],"revision":r["revision"],"status":"ok","complete":true,"nextCursor":if total>offset.saturating_add(limit){json!(format!("{tag}{}",offset+limit))}else{Value::Null},"items":items});
+        if matches!(
+            r["operation"].as_str(),
+            Some("workspaceSymbol" | "references")
+        ) && visible().any(|(uri, f)| {
+            f.syntax_gap
+                && (r["operation"] == "workspaceSymbol"
+                    || !uri.contains("/src/test/")
+                    || r["document"]["uri"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("/src/test/")))
+        }) {
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("Java syntax errors may hide additional matches");
+        }
+        if inferred {
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("ambiguous or incomplete static resolution");
+            for item in result["items"].as_array_mut().unwrap() {
+                item["confidence"] = json!("inferred")
+            }
+        }
+        if cancel() {
+            return stop("cancelled");
+        }
+        result
+    }
+}
+mod hosted;
+pub use hosted::JavaProvider;

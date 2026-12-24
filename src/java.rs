@@ -1,0 +1,712 @@
+use super::*;
+
+pub(super) fn parse(parser: &mut Parser, s: &str) -> Unit {
+    let tree = parser.parse(s, None).unwrap();
+    let mut unit = Unit {
+        syntax_gap: tree.root_node().has_error(),
+        ..Default::default()
+    };
+    let mut vars = Vec::new();
+    let mut stack = vec![(tree.root_node(), String::new())];
+    let text = |n: Node| &s[n.byte_range()];
+    let mut loggers = std::collections::HashSet::new();
+    let mut prefixes = HashMap::new();
+    let mut package = "";
+    let mut imports = HashMap::new();
+    let mut static_imports = HashMap::new();
+    for d in children(tree.root_node()) {
+        let value = text(d).trim_end_matches(';').trim();
+        if let Some(p) = value.strip_prefix("package ") {
+            package = p.trim()
+        }
+        if let Some(i) = value.strip_prefix("import ") {
+            if let Some((owner, name)) = i.strip_prefix("static ").and_then(|v| v.rsplit_once('.'))
+            {
+                static_imports
+                    .entry(name)
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(owner);
+                continue;
+            }
+            imports.insert(i.rsplit('.').next().unwrap(), i);
+        }
+    }
+    let qualify_name = |t: &str| -> String {
+        if let Some(i) = imports.get(t) {
+            return i.to_string();
+        }
+        if let Some(name) = t.strip_prefix("java.lang.") {
+            return name.into();
+        }
+        if matches!(
+            t,
+            "?" | "int"
+                | "long"
+                | "short"
+                | "char"
+                | "boolean"
+                | "byte"
+                | "double"
+                | "float"
+                | "void"
+                | "String"
+                | "Long"
+                | "Integer"
+                | "Short"
+                | "Character"
+                | "Boolean"
+                | "Byte"
+                | "Double"
+                | "Float"
+                | "Object"
+        ) {
+            return t.into();
+        }
+        if package.is_empty() || t.contains('.') || t.is_empty() {
+            t.into()
+        } else {
+            format!("{package}.{t}")
+        }
+    };
+    let qualify = |t: &str| -> String {
+        if let Some((base, inner)) = t.strip_suffix('>').and_then(|v| v.split_once('<'))
+            && !inner.contains('<')
+        {
+            let args = inner
+                .split(',')
+                .map(|a| qualify_name(a.trim()))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{}<{args}>", qualify_name(base))
+        } else {
+            qualify_name(t)
+        }
+    };
+    while let Some((n, mut owner)) = stack.pop() {
+        let name = field(n, "name");
+        match n.kind() {
+            "class_declaration"
+            | "interface_declaration"
+            | "record_declaration"
+            | "enum_declaration" => {
+                let short = name.map(text).unwrap_or_default();
+                owner = if owner.is_empty() {
+                    if package.is_empty() {
+                        short.to_owned()
+                    } else {
+                        format!("{package}.{short}")
+                    }
+                } else {
+                    format!("{owner}.{short}")
+                };
+                if let Some(id) = name {
+                    let col = s[..id.start_byte()]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap()
+                        .encode_utf16()
+                        .count();
+                    let kind = match n.kind() {
+                        "interface_declaration" => "interface",
+                        "enum_declaration" => "enum",
+                        "record_declaration" => "record",
+                        _ => "class",
+                    };
+                    unit.sites.push(Site {
+                        kind,
+                        name: short.into(),
+                        owner: owner.as_str().into(),
+                        line: id.start_position().row as u32,
+                        col: col as u32,
+                        end: (col + short.encode_utf16().count()) as u32,
+                        call: false,
+                        args: Box::default(),
+                    });
+                }
+                if let Some(annotation) = n
+                    .named_child(0)
+                    .filter(|m| m.kind() == "modifiers")
+                    .and_then(|m| {
+                        children(m)
+                            .into_iter()
+                            .filter_map(|a| field(a, "name"))
+                            .find(|v| {
+                                imports.get(text(*v)).copied().unwrap_or(text(*v))
+                                    == "lombok.extern.slf4j.Slf4j"
+                            })
+                    })
+                {
+                    loggers.insert(owner.clone());
+                    unit.sites.push(logger(s, annotation, &owner, false));
+                }
+                if annotated(n, s, &["Builder"])
+                    && (imports.get("Builder") == Some(&"lombok.Builder")
+                        || n.named_child(0)
+                            .is_some_and(|m| text(m).contains("@lombok.Builder")))
+                {
+                    unit.builders.push(owner.clone());
+                }
+                if annotated(
+                    n,
+                    s,
+                    &[
+                        "Service",
+                        "Repository",
+                        "Component",
+                        "Controller",
+                        "RestController",
+                    ],
+                ) && let Some(i) = unit
+                    .sites
+                    .iter()
+                    .rposition(|v| v.kind == "class" && v.owner.as_ref() == owner)
+                    && name.is_some()
+                {
+                    let name = annotation_string(
+                        n,
+                        s,
+                        &[
+                            "Service",
+                            "Component",
+                            "Repository",
+                            "Controller",
+                            "RestController",
+                            "Qualifier",
+                        ],
+                    )
+                    .unwrap_or_else(|| {
+                        let mut c = short.chars();
+                        format!(
+                            "{}{}",
+                            c.next().unwrap_or_default().to_lowercase(),
+                            c.as_str()
+                        )
+                    });
+                    unit.beans.insert(
+                        i,
+                        Bean {
+                            name,
+                            ty: owner.clone(),
+                            primary: annotated(n, s, &["Primary"]),
+                        },
+                    );
+                }
+                if let Some(parent) = field(n, "superclass").and_then(|c| c.named_child(0)) {
+                    unit.base.insert(owner.clone(), qualify(text(parent)));
+                }
+                if let Some(list) = field(n, "interfaces")
+                    .or_else(|| {
+                        children(n)
+                            .into_iter()
+                            .find(|v| v.kind() == "extends_interfaces")
+                    })
+                    .and_then(|i| i.named_child(0))
+                {
+                    unit.parents.insert(
+                        owner.clone(),
+                        children(list)
+                            .into_iter()
+                            .map(|v| qualify(text(v)))
+                            .collect(),
+                    );
+                }
+            }
+            "annotation" | "marker_annotation" => {
+                if name.map(text) == Some("Value")
+                    && let Some(lit) = field(n, "arguments").and_then(|v| v.named_child(0))
+                    && lit.kind() == "string_literal"
+                    && let Some(raw) = text(lit).strip_prefix("\"${")
+                {
+                    let key = raw.split([':', '}']).next().unwrap_or_default();
+                    if !key.is_empty()
+                        && key
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                    {
+                        unit.sites
+                            .push(config::reference(s, lit.start_byte() + 3, key))
+                    }
+                }
+                let verb = match name.map(text) {
+                    Some("GetMapping") => "GET",
+                    Some("PostMapping") => "POST",
+                    Some("PutMapping") => "PUT",
+                    Some("PatchMapping") => "PATCH",
+                    Some("DeleteMapping") => "DELETE",
+                    Some("RequestMapping") => "ANY",
+                    _ => continue,
+                };
+                let mut paths = Vec::new();
+                let mut methods = Vec::new();
+                for arg in field(n, "arguments").into_iter().flat_map(children) {
+                    let key = field(arg, "key").map(text).unwrap_or("value");
+                    let value = field(arg, "value").unwrap_or(arg);
+                    let values = if value.kind() == "element_value_array_initializer" {
+                        children(value)
+                    } else {
+                        vec![value]
+                    };
+                    for v in values {
+                        if key == "method" && verb == "ANY" {
+                            let m = text(v).rsplit('.').next().unwrap();
+                            if matches!(
+                                m,
+                                "GET"
+                                    | "POST"
+                                    | "PUT"
+                                    | "PATCH"
+                                    | "DELETE"
+                                    | "HEAD"
+                                    | "OPTIONS"
+                                    | "TRACE"
+                            ) {
+                                methods.push(m)
+                            }
+                        } else if matches!(key, "value" | "path") {
+                            paths.push(v);
+                        }
+                    }
+                }
+                if methods.is_empty() {
+                    methods.push(verb)
+                }
+                if n.parent()
+                    .and_then(|p| p.parent())
+                    .is_some_and(|p| p.kind() == "class_declaration")
+                {
+                    prefixes.insert(
+                        owner.clone(),
+                        paths
+                            .iter()
+                            .map(|v| text(*v).trim_matches('"'))
+                            .collect::<Vec<_>>(),
+                    );
+                    continue;
+                }
+                let defaults = [""];
+                let roots = prefixes
+                    .get(&owner)
+                    .filter(|v| !v.is_empty())
+                    .map_or(defaults.as_slice(), Vec::as_slice);
+                if paths.is_empty() {
+                    paths.push(name.unwrap())
+                }
+                for lit in paths {
+                    let marker = Some(lit) == name;
+                    let path = if marker {
+                        ""
+                    } else {
+                        text(lit).trim_matches('"')
+                    };
+                    let col = s[..lit.start_byte()]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap()
+                        .encode_utf16()
+                        .count()
+                        + usize::from(lit.kind() == "string_literal");
+                    for prefix in roots {
+                        let full = if prefix.is_empty() {
+                            path.to_owned()
+                        } else if path.is_empty() {
+                            prefix.to_string()
+                        } else {
+                            format!(
+                                "{}/{}",
+                                prefix.trim_end_matches('/'),
+                                path.trim_start_matches('/')
+                            )
+                        };
+                        for method in &methods {
+                            unit.routes.push(Route {
+                                method: method.to_string(),
+                                path: full.clone(),
+                                line: lit.start_position().row,
+                                // Include @ for a pathless mapping, keeping the name's end.
+                                col: if marker && n.start_byte() + 1 == lit.start_byte() {
+                                    col - 1
+                                } else {
+                                    col
+                                },
+                                end: col
+                                    + if marker { text(lit) } else { path }.encode_utf16().count(),
+                                dynamic: !marker && lit.kind() != "string_literal",
+                            });
+                        }
+                    }
+                }
+            }
+            "type_identifier"
+                if !n.parent().is_some_and(|v| {
+                    matches!(
+                        v.kind(),
+                        "object_creation_expression" | "scoped_type_identifier" | "type_parameter"
+                    )
+                }) =>
+            {
+                let col = s[..n.start_byte()]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap()
+                    .encode_utf16()
+                    .count();
+                unit.uses.entry(qualify(text(n))).or_default().push(Span {
+                    line: n.start_position().row as u32,
+                    col: col as u32,
+                    end: (col + text(n).encode_utf16().count()) as u32,
+                });
+            }
+            "enhanced_for_statement" => {
+                if let (Some(id), Some(ty)) = (name, field(n, "type")) {
+                    vars.push((text(id), text(ty), n.end_byte()));
+                }
+            }
+            "formal_parameter" | "field_declaration" | "local_variable_declaration" => {
+                if let Some(t) = field(n, "type") {
+                    let mut scope = n;
+                    while let Some(p) = scope.parent() {
+                        scope = p;
+                        if matches!(
+                            scope.kind(),
+                            "block"
+                                | "method_declaration"
+                                | "constructor_declaration"
+                                | "class_body"
+                        ) {
+                            break;
+                        }
+                    }
+                    if n.kind() == "formal_parameter"
+                        && scope.kind() == "constructor_declaration"
+                        && annotated(scope, s, &["Autowired", "Inject"])
+                        && let Some(id) = name
+                    {
+                        let col = s[..id.start_byte()]
+                            .rsplit('\n')
+                            .next()
+                            .unwrap()
+                            .encode_utf16()
+                            .count();
+                        unit.injections.insert(
+                            unit.sites.len(),
+                            (qualify(text(t)), annotation_string(n, s, &["Qualifier"])),
+                        );
+                        unit.sites.push(Site {
+                            kind: "parameter",
+                            name: text(id).into(),
+                            owner: owner.as_str().into(),
+                            line: id.start_position().row as u32,
+                            col: col as u32,
+                            end: (col + text(id).encode_utf16().count()) as u32,
+                            call: false,
+                            args: Box::default(),
+                        });
+                    }
+                    for v in children(n)
+                        .into_iter()
+                        .filter(|v| v.kind() == "variable_declarator")
+                        .chain([n])
+                    {
+                        if let Some(id) = field(v, "name") {
+                            if n.kind() == "field_declaration" {
+                                let class = scope.parent().unwrap_or(scope);
+                                if let Some(prefix) =
+                                    annotation_string(class, s, &["ConfigurationProperties"])
+                                {
+                                    let key = format!("{prefix}.{}", text(id));
+                                    let mut site = config::reference(s, id.start_byte(), &key);
+                                    site.end = site.col + text(id).encode_utf16().count() as u32;
+                                    unit.sites.push(site);
+                                }
+                                let has = |key: &str| {
+                                    [class, n].iter().any(|d| {
+                                        d.named_child(0)
+                                            .filter(|m| m.kind() == "modifiers")
+                                            .is_some_and(|m| {
+                                                children(m).into_iter().any(|a| {
+                                                    field(a, "name").is_some_and(|v| {
+                                                        let name = text(v);
+                                                        let fq = imports
+                                                            .get(name)
+                                                            .copied()
+                                                            .unwrap_or(name);
+                                                        fq.strip_prefix("lombok.") == Some(key)
+                                                    })
+                                                })
+                                            })
+                                    })
+                                };
+                                let short = text(id);
+                                let mut chars = short.chars();
+                                let suffix = format!(
+                                    "{}{}",
+                                    chars.next().unwrap_or_default().to_uppercase(),
+                                    chars.as_str()
+                                );
+                                let fluent = has("experimental.Accessors")
+                                    && [class, n]
+                                        .iter()
+                                        .filter_map(|v| v.named_child(0))
+                                        .flat_map(children)
+                                        .filter(|a| {
+                                            field(*a, "name")
+                                                .is_some_and(|k| text(k).ends_with("Accessors"))
+                                        })
+                                        .filter_map(|a| field(a, "arguments"))
+                                        .flat_map(children)
+                                        .any(|a| {
+                                            field(a, "key").map(text) == Some("fluent")
+                                                && field(a, "value").map(text) == Some("true")
+                                        });
+                                if has("Data") || has("Getter") || has("Value") {
+                                    let prefix = if text(t) == "boolean" { "is" } else { "get" };
+                                    unit.accessors.insert(
+                                        (
+                                            owner.clone(),
+                                            if fluent {
+                                                short.into()
+                                            } else {
+                                                format!("{prefix}{suffix}")
+                                            },
+                                            0,
+                                        ),
+                                        short.into(),
+                                    );
+                                }
+                                if has("Setter") || has("Data") {
+                                    unit.accessors.insert(
+                                        (
+                                            owner.clone(),
+                                            if fluent {
+                                                short.into()
+                                            } else {
+                                                format!("set{suffix}")
+                                            },
+                                            1,
+                                        ),
+                                        short.into(),
+                                    );
+                                }
+                                let col = s[..id.start_byte()]
+                                    .rsplit('\n')
+                                    .next()
+                                    .unwrap()
+                                    .encode_utf16()
+                                    .count();
+                                unit.types.push((unit.sites.len(), qualify(text(t))));
+                                if annotated(n, s, &["Autowired", "Resource", "Inject"]) {
+                                    unit.injections.insert(
+                                        unit.sites.len(),
+                                        (
+                                            qualify(text(t)),
+                                            annotation_string(n, s, &["Qualifier", "Resource"]),
+                                        ),
+                                    );
+                                }
+                                unit.sites.push(Site {
+                                    kind: "field",
+                                    name: short.into(),
+                                    owner: owner.as_str().into(),
+                                    line: id.start_position().row as u32,
+                                    col: col as u32,
+                                    end: (col + short.encode_utf16().count()) as u32,
+                                    call: false,
+                                    args: Box::default(),
+                                });
+                            }
+                            vars.push((text(id), text(t), scope.end_byte()));
+                        }
+                    }
+                }
+            }
+            "method_declaration"
+            | "method_invocation"
+            | "object_creation_expression"
+            | "constructor_declaration" => {
+                let creation = n.kind() == "object_creation_expression";
+                let ctor = creation || n.kind() == "constructor_declaration";
+                if let Some(id) = name.or_else(|| field(n, "type").filter(|_| creation)) {
+                    let call = creation || n.kind() == "method_invocation";
+                    vars.retain(|(_, _, end)| *end > n.start_byte());
+                    let lookup = |v: Node| {
+                        vars.iter()
+                            .rev()
+                            .find(|(key, _, _)| *key == text(v))
+                            .map(|(_, t, _)| *t)
+                    };
+                    let mut receiver = field(n, "object");
+                    if let Some(v) = receiver
+                        && text(v) == "log"
+                        && lookup(v).is_none()
+                        && loggers.contains(&owner)
+                    {
+                        unit.sites.push(logger(s, v, &owner, true));
+                    }
+                    let mut chain = vec![];
+                    while let Some(inner) = receiver.filter(|v| v.kind() == "method_invocation") {
+                        let Some(method) = field(inner, "name") else {
+                            break;
+                        };
+                        let args = field(inner, "arguments");
+                        let argument = args.and_then(|a| a.named_child(0)).and_then(|arg| {
+                            if arg.kind() == "this" {
+                                Some(owner.clone())
+                            } else {
+                                lookup(arg).map(qualify)
+                            }
+                        });
+                        chain.push(ChainStep {
+                            name: text(method).into(),
+                            arity: args.map_or(0, |v| v.named_child_count()),
+                            argument,
+                        });
+                        receiver = field(inner, "object");
+                    }
+                    if !chain.is_empty() {
+                        unit.chains.insert(unit.sites.len(), chain);
+                    }
+                    if !call && let Some(t) = field(n, "type") {
+                        if annotated(n, s, &["Bean"]) {
+                            unit.beans.insert(
+                                unit.sites.len(),
+                                Bean {
+                                    ty: qualify(text(t)),
+                                    name: annotation_string(n, s, &["Bean"])
+                                        .unwrap_or_else(|| text(id).into()),
+                                    primary: annotated(n, s, &["Primary"]),
+                                },
+                            );
+                        }
+                        let identity = field(n, "type_parameters")
+                            .is_some_and(|params| text(params) == format!("<{}>", text(t)))
+                            && field(n, "parameters").is_some_and(|params| {
+                                params.named_child_count() == 1
+                                    && params
+                                        .named_child(0)
+                                        .and_then(|v| field(v, "type"))
+                                        .is_some_and(|param| text(param) == text(t))
+                            });
+                        unit.types.push((
+                            unit.sites.len(),
+                            if identity {
+                                "$argument".into()
+                            } else {
+                                qualify(text(t))
+                            },
+                        ));
+                    }
+                    let mut target = receiver
+                        .filter(|v| text(*v) != "this")
+                        .map(|v| qualify(lookup(v).unwrap_or(text(v))))
+                        .unwrap_or_else(|| owner.clone());
+                    if creation {
+                        target = qualify(text(id))
+                    } else if call
+                        && field(n, "object").is_none()
+                        && let Some(import) = static_imports.get(text(id))
+                    {
+                        let mut body = n;
+                        while let Some(parent) = body.parent() {
+                            body = parent;
+                            if body.kind() == "class_body" {
+                                break;
+                            }
+                        }
+                        if !children(body).iter().any(|v| {
+                            v.kind() == "method_declaration"
+                                && field(*v, "name").map(text) == Some(text(id))
+                        }) {
+                            target = import.first().unwrap().to_string();
+                            if import.len() > 1 {
+                                unit.competing_imports.insert(
+                                    unit.sites.len(),
+                                    import.iter().map(|s| s.to_string()).collect(),
+                                );
+                            }
+                        }
+                    }
+                    let col = s[..id.start_byte()]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap()
+                        .encode_utf16()
+                        .count();
+                    let args = field(n, if call { "arguments" } else { "parameters" })
+                        .map(|a| {
+                            children(a)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(position, v)| {
+                                    if v.kind() == "method_invocation"
+                                        && let Some(receiver) = field(v, "object").and_then(lookup)
+                                        && let Some(method) = field(v, "name")
+                                        && field(v, "arguments")
+                                            .is_some_and(|a| a.named_child_count() == 0)
+                                    {
+                                        unit.nested.push((
+                                            unit.sites.len(),
+                                            position,
+                                            qualify(receiver),
+                                            text(method).to_string(),
+                                        ));
+                                    }
+                                    if !call {
+                                        return qualify(field(v, "type").map(text).unwrap_or("?"));
+                                    }
+                                    match v.kind() {
+                                        "decimal_integer_literal"
+                                            if text(v).ends_with(['L', 'l']) =>
+                                        {
+                                            "long"
+                                        }
+                                        "decimal_integer_literal" => "int",
+                                        "string_literal" => "String",
+                                        _ => return qualify(lookup(v).unwrap_or("?")),
+                                    }
+                                    .to_owned()
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    unit.sites.push(Site {
+                        kind: if ctor { "constructor" } else { "method" },
+                        name: text(id).into(),
+                        owner: target.into(),
+                        line: id.start_position().row as u32,
+                        col: col as u32,
+                        end: (col + text(id).encode_utf16().count()) as u32,
+                        call,
+                        args,
+                    });
+                }
+            }
+            _ => {}
+        }
+        for c in children(n).into_iter().rev() {
+            stack.push((c, owner.clone()))
+        }
+    }
+    for spans in unit.uses.values_mut() {
+        spans.shrink_to_fit()
+    }
+    unit.compact();
+    unit
+}
+fn logger(s: &str, n: Node, owner: &str, call: bool) -> Site {
+    let col = s[..n.start_byte()]
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .encode_utf16()
+        .count();
+    Site {
+        kind: "field",
+        name: "log".into(),
+        owner: owner.into(),
+        line: n.start_position().row as u32,
+        col: col as u32,
+        end: (col + s[n.byte_range()].encode_utf16().count()) as u32,
+        call,
+        args: Box::default(),
+    }
+}

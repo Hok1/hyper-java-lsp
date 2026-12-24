@@ -1,27 +1,80 @@
 # hyper-java-lsp
 
-Lightweight Java language server in Rust for Maven, Spring, MyBatis and Lombok.
+Rust 实现的离线 Java 导航服务，提供 `hyper_java_lsp` 库和 `hyper-java-lsp` 可执行程序。当前版本 0.1.0，MIT，禁止 Cargo 发布。详见[共享 Core 接入与实测回执](docs/core-handoff.md)。
 
-**Java 代码导航 · 设计阶段**。当前仅包含开发规范、H1 契约草案和测试样例，尚无可安装的实现或已发布的 crate。
+## 构建和验证
 
-## 开发入口
+使用 Rust 2024、Cargo 和可编译 Tree-sitter Java 的 C 工具链。首次构建需准备锁文件中的依赖，可在允许联网的构建机运行 `cargo fetch --locked`。分析期间无需网络、JDK 或 Maven。
 
-1. 阅读[本仓开发任务书](docs/agents/java.md)和 [Agent 工作说明](AGENTS.md)，确认本仓边界。
-2. 对照[公共契约](docs/contract.md)和 [JSON 样例](docs/fixtures.json)建立首个可重复测试。
-3. 按[验收标准](docs/acceptance.md)报告性能、正确性和未支持项，按[协作手册](docs/README.md)的模板交接。
+~~~sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
+cargo build --release --locked --offline --lib --bins --examples
+cargo run --release --locked --offline -- --version
+cargo run --release --locked --offline -- index --root tests/sample --json
+cargo run --release --locked --offline -- --stdio
+~~~
 
-## 首个里程碑
+`index` 输出 Java 文件数，索引只在当前进程存活。CLI 每次从指定根重新构建，根与请求文件须由调用者授权。扫描 Java、XML 及 application 系列 YAML/properties，跳过符号链接、构建和依赖目录；单文件上限 2 MiB，扫描输入合计上限 16 MiB。请勿将不受信任的客户端直接连接到具有任意文件权限的进程。
 
-从 Maven 双模块工程入手，实现接口定义、实现与引用查询，随后补齐 Spring、MyBatis 和 Lombok 静态分析。
+### 可复制的查询（PowerShell 7）
 
-用 Api、Service、Caller 样例验证定义和实现位置，区分同名重载；向 Desktop 和 Web 提供 GET /users/{id} 路由定义。
+~~~powershell
+$r = (Get-Content docs/fixtures.json -Raw | ConvertFrom-Json).request
+$r.document.uri = ([uri](Resolve-Path tests/sample/app/src/main/java/Caller.java).Path).AbsoluteUri
+$r | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 target/request.json
+./target/release/hyper-java-lsp query --root tests/sample --request target/request.json --json
+~~~
 
-## 跨仓协作
+预期 `Api.java` 第 0 行 UTF-16 区间 [21,24)。改用 `implementation` 可定位 `Service.java` 的 [43,46)。[进程测试](tests/process.rs)使用相同样例。stdio 要求本地 file 根 URI，支持完整文档同步及定义、实现和引用。日志和参数错误写入 stderr。
 
-本仓包含 [Core H1 草案快照](https://github.com/Hok1/hyper-lsp-core/tree/dd485a0ed70c4c8e945548fe229ffcf9d77cb7b5/docs)。该提交仅含文档，不能作为 Cargo 依赖。公共接口变更先向 Core 提案，待 G0 提供可编译提交后再锁定具体版本。
+### 库和交接
 
-本仓可独立开发和测试。标准协议、嵌入式使用和离线运行的职责见[协作边界](docs/README.md)。不要依赖其他仓库的浮动分支。
+嵌入优先使用 [JavaProvider](src/adapter/hosted.rs)。宿主传入已授权的工作区及共享服务，使用 Core 的 Request 和 Cancellation。完整可执行示例见 [tests/core_host.rs](tests/core_host.rs)，运行 `cargo test --locked --offline --test core_host`。
 
-## License
+~~~rust
+use hyper_java_lsp::JavaProvider;
+use hyper_lsp_core::{Cancellation, HostServices, LanguageProvider, Request, collect};
+use std::sync::Arc;
 
-[MIT](LICENSE)
+fn navigate(host: Arc<dyn HostServices>, request: &Request)
+    -> hyper_lsp_core::Result<hyper_lsp_core::Page>
+{
+    let java = JavaProvider::new("W1", host);
+    let handle = java.attach("W1", serde_json::Value::Null, 32_000_000)?;
+    let page = collect(&java, &handle, request, &Cancellation::default());
+    java.release(&handle, None, "done");
+    Ok(page)
+}
+~~~
+
+实际应用复用同一实例和句柄。用 `java.apply` 提交已授权编辑，用 `java.routes` 返回 Core Route 列表。独立 CLI、stdio 和旧调用者继续使用下列兼容接口。
+
+参见 [tests/navigation.rs](tests/navigation.rs) 与 [examples/measure.rs](examples/measure.rs)。在授权根内提供相对路径和 UTF-8 内容，`create_provider` 接收内存 JSON，`from_sources` 逐文件消费迭代器。基础版本为 1，`change`、`confirm_saved`、`close` 分别管理会话编辑、宿主确认后的保存、撤销覆盖。查询可传原子取消令牌和扫描条目上限。分页默认 50，最多 200。
+
+| 能力 | 当前边界 |
+|---|---|
+| Java | 类、接口、record、枚举、嵌套类型、构造器、字段与方法。显式导入、静态导入、装拆箱、泛型容器和链式调用的静态子集 |
+| H1 | 定义、继承与实现、调用引用、字段类型、方法悬停、文档与工作区符号、路由均为子集 |
+| Maven | 本地模块、父属性、BOM 作用域与 main/test 可见性 |
+| 框架 | Spring 路由、注入候选和配置键，Lombok 访问器、Builder、Slf4j，MyBatis 语句双向定位、片段和属性 |
+| 降级 | 未知操作 unsupported，过期 stale，取消 cancelled，查询预算不足 budgetExceeded，部分静态歧义 partial。标准客户端仅接收 exact 位置 |
+
+H1 仍为草案。Cargo.toml 与 Cargo.lock 锁定 [Core SHA](docs/CORE_REVISION)，默认关闭 Core 的可选功能。兼容 JSON 接口与共享宿主复用 Java 语义实现。依赖版本与许可见[清单](docs/licenses.md)，本项目采用 [MIT](LICENSE)。
+
+## 独立验证
+
+默认构建不引入归档解压依赖。宿主需要为一次定义查询提供显式授权源码条目时，使用 `--features sources-jar`，用法见 [tests/sources.rs](tests/sources.rs)。此入口只消费调用者提供的字节。
+
+~~~sh
+cargo test --workspace --locked --offline --all-features
+cargo run --release --locked --offline --example real -- target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f mall
+cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981 ruoyi
+~~~
+
+[准备固定样本](docs/real-handoff.md)后运行。预期数据在 [tests/real.json](tests/real.json)，共享宿主实测在 [docs/core-measurements.json](docs/core-measurements.json)，独立模式基线在 [docs/real-measurements.json](docs/real-measurements.json)。默认 CI 运行离线小型夹具，真实工程另行获取。首轮合成基准保留在[历史回执](docs/handoff.md)中。
+
+[Java G0 单查询复验、47 题直达分类与 Desktop G1 接入](docs/query-coverage.md)
+
+[Q68–70 嵌入接口与本地 Core 依赖准备](docs/hosted.md)。首次构建请运行 cargo fetch --locked。

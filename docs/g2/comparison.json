@@ -1,0 +1,600 @@
+[
+  {
+    "case": 1,
+    "definitionIndex": 103,
+    "compatibleIndices": [
+      103,
+      108
+    ],
+    "reverseCases": [
+      1
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/list/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 2,
+    "definitionIndex": 109,
+    "compatibleIndices": [
+      109
+    ],
+    "reverseCases": [
+      2
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 3,
+    "definitionIndex": 110,
+    "compatibleIndices": [
+      110
+    ],
+    "reverseCases": [
+      3
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 4,
+    "definitionIndex": 112,
+    "compatibleIndices": [
+      112
+    ],
+    "reverseCases": [
+      4
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/resetPwd/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 5,
+    "definitionIndex": 113,
+    "compatibleIndices": [
+      113
+    ],
+    "reverseCases": [
+      5
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/changeStatus/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 6,
+    "definitionIndex": 115,
+    "compatibleIndices": [
+      115
+    ],
+    "reverseCases": [
+      6
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/authRole/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 7,
+    "definitionIndex": 116,
+    "compatibleIndices": [
+      108,
+      116
+    ],
+    "reverseCases": [
+      7
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/user/deptTree/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 8,
+    "definitionIndex": 88,
+    "compatibleIndices": [
+      88,
+      90
+    ],
+    "reverseCases": [
+      8
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/list/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 9,
+    "definitionIndex": 91,
+    "compatibleIndices": [
+      91
+    ],
+    "reverseCases": [
+      9
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 10,
+    "definitionIndex": 92,
+    "compatibleIndices": [
+      92
+    ],
+    "reverseCases": [
+      10
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 11,
+    "definitionIndex": 93,
+    "compatibleIndices": [
+      93
+    ],
+    "reverseCases": [
+      11
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/dataScope/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 12,
+    "definitionIndex": 94,
+    "compatibleIndices": [
+      94
+    ],
+    "reverseCases": [
+      12
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/changeStatus/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 13,
+    "definitionIndex": 97,
+    "compatibleIndices": [
+      97
+    ],
+    "reverseCases": [
+      13
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/authUser/allocatedList/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 14,
+    "definitionIndex": 98,
+    "compatibleIndices": [
+      98
+    ],
+    "reverseCases": [
+      14
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/authUser/unallocatedList/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 15,
+    "definitionIndex": 99,
+    "compatibleIndices": [
+      99
+    ],
+    "reverseCases": [
+      15
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/authUser/cancel/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 16,
+    "definitionIndex": 100,
+    "compatibleIndices": [
+      100
+    ],
+    "reverseCases": [
+      16
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/authUser/cancelAll/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  },
+  {
+    "case": 17,
+    "definitionIndex": 101,
+    "compatibleIndices": [
+      101
+    ],
+    "reverseCases": [
+      17
+    ],
+    "differences": [],
+    "variants": {
+      "workspaceId": "W2",
+      "revision": 8,
+      "method": "PATCH",
+      "path": "/system/role/authUser/selectAll/"
+    },
+    "negativeMatches": {
+      "workspaceId": [
+        false,
+        false
+      ],
+      "revision": [
+        false,
+        false
+      ],
+      "method": [
+        false,
+        false
+      ],
+      "path": [
+        false,
+        false
+      ]
+    }
+  }
+]

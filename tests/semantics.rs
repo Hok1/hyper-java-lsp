@@ -1,0 +1,216 @@
+use hyper_java_lsp::create_provider;
+use serde_json::{Value, json};
+fn query(docs: &Value, path: &str, needle: &str) -> Value {
+    let src = docs[path].as_str().unwrap();
+    let prefix = &src[..src.find(needle).unwrap()];
+    let p = create_provider("W", 1, "file:///src/", docs).unwrap();
+    p.query(&json!({"contract":"H1","operation":"definition","workspaceId":"W","sessionId":"S","revision":1,"requestId":"1","document":{"uri":format!("file:///src/{path}"),"version":1},"position":{"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().encode_utf16().count()}}))
+}
+fn check(docs: &Value, path: &str, needle: &str, file: &str, line: usize) {
+    let a = query(docs, path, needle);
+    assert_eq!(a["status"], "ok", "{a}");
+    assert_eq!(a["items"].as_array().unwrap().len(), 1, "{a}");
+    let i = &a["items"][0];
+    assert_eq!(i["confidence"], "exact");
+    assert_eq!(i["uri"], format!("file:///src/{file}"));
+    assert_eq!(i["range"]["start"]["line"], line);
+}
+#[test]
+fn primitive_precedes_boxing() {
+    let docs = json!({"Caller.java":"class Caller { Api a; void go(){ a.f(1L); } }","Api.java":"class Api {\n void f(Long x){}\n void f(long x){}\n}"});
+    check(&docs, "Caller.java", "f(1L)", "Api.java", 2);
+}
+
+#[test]
+fn inherited_properties() {
+    let docs = json!({
+"pom.xml":"<project><groupId>g</groupId><artifactId>root</artifactId><properties><api.name>api</api.name></properties></project>",
+"app/pom.xml":"<project><parent><groupId>g</groupId><artifactId>root</artifactId></parent><artifactId>app</artifactId><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>${api.name}</artifactId></dependency></dependencies></project>",
+"api/pom.xml":"<project><groupId>g</groupId><artifactId>api</artifactId></project>",
+"app/Caller.java":"class Caller { Api a; void go(){a.run();} }",
+"api/Api.java":"interface Api {void run();}"});
+    check(&docs, "app/Caller.java", "run()", "api/Api.java", 0);
+}
+
+#[test]
+fn bom_scope() {
+    let docs = json!({
+"bom/pom.xml":"<project><groupId>g</groupId><artifactId>bom</artifactId><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId><scope>test</scope></dependency></dependencies></dependencyManagement></project>",
+"app/pom.xml":"<project><groupId>g</groupId><artifactId>app</artifactId><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId></dependency></dependencies></project>",
+"api/pom.xml":"<project><groupId>g</groupId><artifactId>api</artifactId></project>",
+"app/src/main/java/C.java":"class C { Api a; void go(){a.run();} }",
+"app/src/test/java/T.java":"class T { Api a; void go(){a.run();} }",
+"api/src/main/java/Api.java":"interface Api {void run();}"});
+    assert_eq!(
+        query(&docs, "app/src/main/java/C.java", "run()")["items"],
+        json!([])
+    );
+    check(
+        &docs,
+        "app/src/test/java/T.java",
+        "run()",
+        "api/src/main/java/Api.java",
+        0,
+    );
+}
+
+#[test]
+fn spring_choice() {
+    for (qualifier, target) in [("", "A.java"), ("@Qualifier(\"special\")", "B.java")] {
+        let docs = json!({"C.java":format!("class C {{ @Autowired {qualifier} Api api; }}"),"A.java":"@Primary @Service class A implements Api {}","B.java":"@Service(\"special\") class B implements Api {}"});
+        check(&docs, "C.java", "api;", target, 0);
+    }
+}
+
+#[test]
+fn constructor_factory() {
+    let docs = json!({"C.java":"class C { @Autowired C(@Qualifier(\"fast\") Api api){} }","Config.java":"@Configuration class Config {\n@Bean(\"fast\") Api make(){return null;} }"});
+    check(&docs, "C.java", "api)", "Config.java", 1);
+}
+
+#[test]
+fn spring_routes() {
+    let docs = json!({"C.java":r#"@RequestMapping("/brand") class C {
+@RequestMapping(value = "/listAll", method = RequestMethod.GET) void list(){}
+@GetMapping(value={"/","/{id}"}) void get(){}
+@PostMapping void create(){}
+}"#});
+    let p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let a=p.query(&json!({"contract":"H1","operation":"routes","workspaceId":"W","sessionId":"S","requestId":"r","revision":1,"query":"/brand"}));
+    assert_eq!(
+        a["items"][3]["range"],
+        json!({
+            "start":{"line":3,"character":0},"end":{"line":3,"character":12}
+        })
+    );
+    let routes: Vec<_> = a["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!([v["method"], v["path"]]))
+        .collect();
+    assert_eq!(
+        routes,
+        json!([
+            ["GET", "/brand/listAll"],
+            ["GET", "/brand/"],
+            ["GET", "/brand/{id}"],
+            ["POST", "/brand"]
+        ])
+        .as_array()
+        .unwrap()
+        .clone()
+    );
+}
+
+#[test]
+fn xml_links() {
+    let docs = json!({"Mapper.xml":r#"<mapper namespace="m.Mapper">
+<sql id="cols">id,name</sql>
+<resultMap id="row" type="m.User"/>
+<select id="list" resultMap="row"><include refid="cols"/></select>
+</mapper>"#});
+    check(&docs, "Mapper.xml", "cols\"/>", "Mapper.xml", 1);
+    check(&docs, "Mapper.xml", "row\"><", "Mapper.xml", 2);
+}
+
+#[test]
+fn xml_types() {
+    let docs = json!({"User.java":"package m; public class User {\n Long id; }","M.xml":r#"<mapper namespace="m.Mapper">
+<resultMap id="row" type="m.User"><id property="id" column="id"/></resultMap>
+<select id="byId" parameterType="m.User" resultType="m.User">select * from u where id=#{id}</select></mapper>"#});
+    check(&docs, "M.xml", "User\"><id", "User.java", 0);
+    check(&docs, "M.xml", "id\" column", "User.java", 1);
+    check(&docs, "M.xml", "id}", "User.java", 1);
+}
+
+#[test]
+fn list_element() {
+    let docs = json!({"C.java":"package p; import java.util.List; import m.User; class C { List<User> users; void go(){users.get(0).save();} }","User.java":"package m; public class User { void save(){} }"});
+    check(&docs, "C.java", "save()", "User.java", 0);
+}
+
+#[test]
+fn static_import() {
+    let docs = json!({"C.java":"import static m.Tools.save; class C {void go(){save(1);} }","Tools.java":"package m; public class Tools {public static void save(int i){} }"});
+    check(&docs, "C.java", "save(1)", "Tools.java", 0);
+}
+
+#[test]
+fn constructor() {
+    let docs = json!({"C.java":"import m.Tools; class C {void go(){new Tools(1);} }","Tools.java":"package m; public class Tools { public Tools(String s){}\n public Tools(int i){} }"});
+    check(&docs, "C.java", "Tools(1)", "Tools.java", 1);
+}
+
+#[test]
+fn config_keys() {
+    let docs = json!({"C.java":r#"class C { @Value("${mail.apiKey:secret}") String key; }"#,
+"application.yml":"mail:\n  api-key: secret","application-dev.properties":"mail.api_key=secret"});
+    let a = query(&docs, "C.java", "mail.apiKey");
+    assert_eq!(a["items"].as_array().unwrap().len(), 2, "{a}");
+    assert_eq!(a["status"], "partial");
+    assert!(!a.to_string().contains("secret"));
+}
+
+#[test]
+fn configuration_properties() {
+    let docs = json!({"Mail.java":r#"@ConfigurationProperties(prefix="app.mail") class Mail { String apiKey; }"#,"application.yaml":"app:\n  mail:\n    api-key: redacted"});
+    check(&docs, "Mail.java", "apiKey;", "application.yaml", 2);
+}
+
+#[test]
+fn lombok_fluent() {
+    let docs = json!({"User.java":"import lombok.Data; import lombok.experimental.Accessors; @Data @Accessors(fluent=true) class User {\nString name; }","C.java":"class C { User user; void go(){ user.name(); user.name(\"x\"); } }"});
+    check(&docs, "C.java", "name()", "User.java", 1);
+    check(&docs, "C.java", "name(\"x", "User.java", 1);
+}
+
+#[test]
+fn lombok_builder() {
+    let docs = json!({"User.java":"import lombok.Builder; @Builder class User {\nString name; }","C.java":"class C { void go(){ User.builder().name(\"X\").build(); } }"});
+    check(&docs, "C.java", "name(\"X", "User.java", 1);
+    check(&docs, "C.java", "build()", "User.java", 0);
+}
+
+#[test]
+fn lombok_log() {
+    let docs = json!({"C.java":"import lombok.extern.slf4j.Slf4j;\n@Slf4j\nclass C { void go(){ log.info(\"hello\"); } }"});
+    check(&docs, "C.java", "log.info", "C.java", 1);
+}
+
+#[test]
+fn qualified_overload() {
+    let docs = json!({"C.java":"import a.Value; class C { Api api; void go(Value v){ api.save(v); } }","Api.java":"class Api {\nvoid save(a.Value v){}\nvoid save(b.Value v){} }"});
+    check(&docs, "C.java", "save(v)", "Api.java", 1);
+}
+
+#[test]
+fn transitive_implementation() {
+    let docs = json!({"C.java":"interface Api {void run();} interface Child extends Api {} class Worker implements Child {\npublic void run(){} }"});
+    let p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let a=p.query(&json!({"contract":"H1","operation":"implementation","workspaceId":"W","sessionId":"S","revision":1,"requestId":"1","document":{"uri":"file:///src/C.java","version":1},"position":{"line":0,"character":20}}));
+    assert_eq!(a["items"][0]["range"]["start"]["line"], 1, "{a}");
+}
+
+#[test]
+fn interface_type_implementation() {
+    let docs = json!({"C.java":"interface Api {}\nclass Impl implements Api {}"});
+    let p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let a=p.query(&json!({"contract":"H1","operation":"implementation","workspaceId":"W","sessionId":"S","revision":1,"requestId":"1","document":{"uri":"file:///src/C.java","version":1},"position":{"line":0,"character":10}}));
+    assert_eq!(a["items"][0]["name"], "Impl");
+}
+
+#[test]
+fn type_use() {
+    let docs = json!({"C.java":"import m.Api; class C { Api api; void go(Api a){} }","Api.java":"package m; public interface Api {}"});
+    check(&docs, "C.java", "Api api", "Api.java", 0);
+    check(&docs, "C.java", "Api a)", "Api.java", 0);
+}
+
+#[test]
+fn type_references() {
+    let docs = json!({"C.java":"interface Api {} class C { Api a; Api b; }"});
+    let p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let a=p.query(&json!({"contract":"H1","operation":"references","workspaceId":"W","sessionId":"S","revision":1,"requestId":"1","includeDeclaration":false,"document":{"uri":"file:///src/C.java","version":1},"position":{"line":0,"character":10}}));
+    assert_eq!(a["items"].as_array().unwrap().len(), 2);
+}

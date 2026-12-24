@@ -1,0 +1,434 @@
+use super::{Provider, Unit, config, mapper, maven, parse};
+use hyper_lsp_core::{
+    Cancellation, Delivery, Description, Error, Handle, HostServices, LanguageProvider, Operation,
+    Page, Request, Result, Status,
+};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::Arc};
+use tree_sitter::Parser;
+
+pub struct JavaProvider {
+    workspace: String,
+    host: Arc<dyn HostServices>,
+    handles: Mutex<Vec<Weak<Attached>>>,
+}
+impl JavaProvider {
+    pub fn new(workspace: &str, host: Arc<dyn HostServices>) -> Self {
+        Self {
+            workspace: workspace.into(),
+            host,
+            handles: Mutex::default(),
+        }
+    }
+    /// All authorized facts, before Core applies its own route pagination.
+    pub fn routes(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+    ) -> Result<Vec<hyper_lsp_core::Route>> {
+        if r.operation != Operation::Routes || r.query.is_none() {
+            return Err(Error::Invalid);
+        }
+        self.with_engine(h, r, c, |engine| {
+            let mut req = serde_json::to_value(r).map_err(|_| Error::Invalid)?;
+            req["cursor"] = Value::Null;
+            req["limit"] = 200.into();
+            let mut facts = Vec::new();
+            loop {
+                let mut page = engine.search(&req, &|| c.cancelled(), usize::MAX, None, true);
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if page["status"] != "ok" {
+                    return Err(Error::Invalid);
+                }
+                let batch: Vec<hyper_lsp_core::Route> =
+                    serde_json::from_value(page["items"].take()).map_err(|_| Error::Invalid)?;
+                facts.extend(batch);
+                if page["nextCursor"].is_null() {
+                    return Ok(facts);
+                }
+                req["cursor"] = page["nextCursor"].take();
+            }
+        })
+    }
+    fn run(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Page> {
+        if !self.describe().operations.contains(&r.operation) {
+            return Ok(r.page(Status::Unsupported, vec![]));
+        }
+        match r.operation {
+            Operation::WorkspaceSymbol if r.query.is_none() => return Err(Error::Invalid),
+            Operation::DocumentSymbol if r.document.is_none() => return Err(Error::Invalid),
+            Operation::WorkspaceSymbol | Operation::DocumentSymbol => {}
+            Operation::References if r.include_declaration.is_none() => return Err(Error::Invalid),
+            _ if r.position.is_none() || r.document.is_none() => return Err(Error::Invalid),
+            _ => {}
+        }
+        self.with_engine(h, r, c, |engine| {
+            let req = serde_json::to_value(r).map_err(|_| Error::Invalid)?;
+            let value = engine.search(&req, &|| c.cancelled(), usize::MAX, None, true);
+            serde_json::from_value(value).map_err(|_| Error::Invalid)
+        })
+    }
+    fn with_engine<T>(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+        query: impl FnOnce(&Provider) -> Result<T>,
+    ) -> Result<T> {
+        if r.contract != "H1"
+            || r.request_id.is_empty()
+            || r.session_id.is_empty()
+            || h.workspace != self.workspace
+            || !(1..=200).contains(&r.limit.unwrap_or(50))
+        {
+            return Err(Error::Invalid);
+        }
+        let runtime = self
+            .handles
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|a| Arc::ptr_eq(&(a.clone() as Arc<dyn HostServices>), &h.host))
+            .ok_or(Error::Denied)?
+            .active()?;
+        if r.workspace_id != self.workspace {
+            return Err(Error::Denied);
+        }
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if h.revision() != r.revision {
+            return Err(Error::Stale);
+        }
+        let mut cache = runtime.cache.lock().map_err(|_| Error::Unavailable)?;
+        let mut cost = 65536usize;
+        let mut inputs = BTreeMap::new();
+        let mut paths: std::collections::BTreeSet<_> = h.list().into_iter().collect();
+        let epoch = {
+            let edits = runtime.edits.lock().map_err(|_| Error::Unavailable)?;
+            if let Some(uris) = edits.uris.get(&r.session_id) {
+                paths.extend(uris.iter().cloned())
+            }
+            edits.epoch
+        };
+        // MemoryHost lists disk paths only. The session may own a new buffer.
+        if let Some(d) = &r.document {
+            paths.insert(d.uri.clone());
+        }
+        for uri in paths {
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if !supported(&uri) {
+                continue;
+            }
+            let snap = h.read(&r.session_id, &uri)?;
+            if snap.revision != r.revision {
+                return Err(Error::Stale);
+            }
+            cost = cost
+                .saturating_add(1024)
+                .saturating_add(snap.text.len().saturating_mul(6));
+            if cost > runtime.bytes {
+                return Err(Error::BudgetExceeded);
+            }
+            inputs.insert(uri, snap);
+        }
+        if let Some(d) = &r.document
+            && inputs.get(&d.uri).ok_or(Error::Missing)?.version != d.version
+        {
+            return Err(Error::Stale);
+        }
+        if !cache.as_ref().is_some_and(|old| old.matches(r, &inputs)) {
+            // Never accept a cursor from a discarded cache, even at the same disk revision.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Keep only units whose URI and immutable source still agree.
+            let mut files = if let Some(mut old) = cache.take() {
+                old.engine.files.retain(|uri, _| {
+                    inputs
+                        .get(uri)
+                        .zip(old.inputs.get(uri))
+                        .is_some_and(|(new, prior)| {
+                            Arc::ptr_eq(&new.text, &prior.text) || new.text == prior.text
+                        })
+                });
+                old.engine.files
+            } else {
+                BTreeMap::<String, Unit>::new()
+            };
+            let mut modules = maven::Modules::default();
+            let mut parser = Parser::new();
+            parser
+                .set_language(&tree_sitter_java::LANGUAGE.into())
+                .map_err(|_| Error::Invalid)?;
+            for (uri, snap) in &inputs {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if files.contains_key(uri) {
+                    continue;
+                }
+                let text = &snap.text;
+                if uri.ends_with("/pom.xml") {
+                    modules.add(uri, text);
+                    continue;
+                }
+                let unit = if config::supported(uri) {
+                    config::parse(uri, text)
+                } else if uri.ends_with(".xml") {
+                    mapper(text)
+                } else {
+                    parse(&mut parser, text)
+                };
+                files.insert(uri.clone(), unit);
+            }
+            modules.resolve();
+            let engine = Provider {
+                files,
+                modules,
+                generation,
+                overlays: Default::default(),
+                workspace: self.workspace.clone(),
+                revision: r.revision,
+            };
+            *cache = Some(Cached {
+                engine,
+                inputs,
+                session: r.session_id.clone(),
+            });
+        }
+        let state = cache.as_ref().ok_or(Error::Unavailable)?;
+        let value = query(&state.engine)?;
+        for (uri, before) in &state.inputs {
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let after = h.read(&r.session_id, uri).map_err(|_| Error::Stale)?;
+            if !same(before, &after) {
+                return Err(Error::Stale);
+            }
+        }
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if h.revision() != r.revision {
+            return Err(Error::Stale);
+        }
+        if runtime.edits.lock().map_err(|_| Error::Unavailable)?.epoch != epoch {
+            return Err(Error::Stale);
+        }
+        Ok(value)
+    }
+}
+fn supported(uri: &str) -> bool {
+    uri.ends_with(".java") || uri.ends_with(".xml") || config::supported(uri)
+}
+impl LanguageProvider for JavaProvider {
+    fn describe(&self) -> Description {
+        Description {
+            provider_id: "java".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            languages: vec!["java".into()],
+            operations: vec![
+                Operation::Definition,
+                Operation::Implementation,
+                Operation::References,
+                Operation::Hover,
+                Operation::TypeDefinition,
+                Operation::DocumentSymbol,
+                Operation::WorkspaceSymbol,
+            ],
+            config_version: 1,
+            index_version: 1,
+        }
+    }
+    fn attach(&self, workspace: &str, config: Value, limit: usize) -> Result<Handle> {
+        if workspace != self.workspace || !config.is_null() {
+            return Err(Error::Denied);
+        }
+        if limit == 0 {
+            return Err(Error::BudgetExceeded);
+        }
+        let mut handles = self.handles.lock().map_err(|_| Error::Unavailable)?;
+        handles.retain(|v| v.strong_count() > 0);
+        let runtime = match handles
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find_map(|a| a.active().ok())
+        {
+            Some(rt) if rt.bytes == limit => rt,
+            Some(_) => return Err(Error::Conflict),
+            None => Arc::new(Runtime {
+                edits: Mutex::default(),
+                cache: Mutex::default(),
+                bytes: limit,
+                _lease: self.host.reserve(limit)?,
+            }),
+        };
+        let host = Arc::new(Attached {
+            host: self.host.clone(),
+            runtime: Mutex::new(Some(runtime)),
+        });
+        handles.push(Arc::downgrade(&host));
+        Ok(Handle {
+            workspace: workspace.into(),
+            host,
+        })
+    }
+    fn query(&self, h: &Handle, r: &Request, c: &Cancellation, send: &mut dyn FnMut(Page)) {
+        let guard = Delivery::begin(h, r, c);
+        let page = self.run(h, r, c).unwrap_or_else(|e| {
+            r.page(
+                match e {
+                    Error::Cancelled => Status::Cancelled,
+                    Error::Stale => Status::Stale,
+                    Error::BudgetExceeded => Status::BudgetExceeded,
+                    _ => Status::Error,
+                },
+                vec![],
+            )
+        });
+        send(guard.finish(page))
+    }
+}
+
+use hyper_lsp_core::{Applied, Change, Lease, Replacement, Snapshot};
+use std::sync::{Mutex, Weak};
+fn same(a: &Snapshot, b: &Snapshot) -> bool {
+    a.version == b.version
+        && a.revision == b.revision
+        && (Arc::ptr_eq(&a.text, &b.text) || a.text == b.text)
+}
+struct Cached {
+    engine: Provider,
+    inputs: BTreeMap<String, Snapshot>,
+    session: String,
+}
+impl Cached {
+    fn matches(&self, r: &Request, inputs: &BTreeMap<String, Snapshot>) -> bool {
+        self.session == r.session_id
+            && self.engine.revision == r.revision
+            && self.inputs.len() == inputs.len()
+            && self
+                .inputs
+                .iter()
+                .zip(inputs)
+                .all(|((u, a), (v, b))| u == v && same(a, b))
+    }
+}
+#[derive(Default)]
+struct Edits {
+    epoch: u64,
+    uris: BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+struct Runtime {
+    edits: Mutex<Edits>,
+    cache: Mutex<Option<Cached>>,
+    _lease: Lease,
+    bytes: usize,
+}
+struct Attached {
+    host: Arc<dyn HostServices>,
+    runtime: Mutex<Option<Arc<Runtime>>>,
+}
+impl Attached {
+    fn active(&self) -> Result<Arc<Runtime>> {
+        self.runtime
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .clone()
+            .ok_or(Error::Denied)
+    }
+}
+impl HostServices for Attached {
+    fn reserve(&self, n: usize) -> Result<Lease> {
+        self.active()?;
+        self.host.reserve(n)
+    }
+    fn read(&self, s: &str, u: &str) -> Result<Snapshot> {
+        self.active()?;
+        self.host.read(s, u)
+    }
+    fn read_dependency(&self, u: &str) -> Result<Arc<str>> {
+        self.active()?;
+        self.host.read_dependency(u)
+    }
+    fn list(&self) -> Vec<String> {
+        if self.active().is_ok() {
+            self.host.list()
+        } else {
+            vec![]
+        }
+    }
+    fn subscribe(&self) -> Result<std::sync::mpsc::Receiver<Applied>> {
+        self.active()?;
+        self.host.subscribe()
+    }
+    fn revision(&self) -> u64 {
+        self.host.revision()
+    }
+    fn apply(&self, changes: &[Change]) -> Result<Applied> {
+        let runtime = self.active()?;
+        let mut edits = runtime.edits.lock().map_err(|_| Error::Unavailable)?;
+        let applied = self.host.apply(changes)?;
+        edits.epoch = edits.epoch.wrapping_add(1);
+        for change in changes {
+            match change {
+                Change::Edit {
+                    session, document, ..
+                } => {
+                    edits
+                        .uris
+                        .entry(session.clone())
+                        .or_default()
+                        .insert(document.uri.clone());
+                }
+                Change::Close { session, uri } => {
+                    if let Some(set) = edits.uris.get_mut(session) {
+                        set.remove(uri);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(applied)
+    }
+    fn submit(&self, rev: u64, changes: &[Replacement], c: &Cancellation) -> Result<u64> {
+        self.active()?;
+        self.host.submit(rev, changes, c)
+    }
+    fn release(&self, session: Option<&str>) {
+        if session.is_none() {
+            if let Ok(mut guard) = self.runtime.lock() {
+                guard.take();
+            }
+        } else if let Ok(runtime) = self.active() {
+            if let Ok(mut edits) = runtime.edits.lock() {
+                self.host.release(session);
+                edits.epoch = edits.epoch.wrapping_add(1);
+                if let Some(id) = session {
+                    edits.uris.remove(id);
+                }
+            }
+            if let Ok(mut cache) = runtime.cache.lock() {
+                cache.take();
+            }
+        }
+    }
+    fn log(&self, msg: &str) {
+        if self.active().is_ok() {
+            self.host.log(msg)
+        }
+    }
+    fn progress(&self, done: u64, total: u64) {
+        if self.active().is_ok() {
+            self.host.progress(done, total)
+        }
+    }
+}
+mod views;

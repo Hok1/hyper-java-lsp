@@ -1,0 +1,1613 @@
+{
+  "mall": [
+    {
+      "case": [
+        "definition",
+        "listAllBrand",
+        "PmsBrandController.java",
+        32,
+        "PmsBrandService.java",
+        17
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "listAllBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 31,
+              "line": 16
+            },
+            "start": {
+              "character": 19,
+              "line": 16
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "listAllBrand",
+        "PmsBrandService.java",
+        17,
+        "PmsBrandServiceImpl.java",
+        31
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "listAllBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 38,
+              "line": 30
+            },
+            "start": {
+              "character": 26,
+              "line": 30
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "createBrand",
+        "PmsBrandController.java",
+        40,
+        "PmsBrandService.java",
+        22
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "createBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 21
+            },
+            "start": {
+              "character": 8,
+              "line": 21
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "createBrand",
+        "PmsBrandService.java",
+        22,
+        "PmsBrandServiceImpl.java",
+        36
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "createBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 35
+            },
+            "start": {
+              "character": 15,
+              "line": 35
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "updateBrand",
+        "PmsBrandController.java",
+        55,
+        "PmsBrandService.java",
+        28
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 27
+            },
+            "start": {
+              "character": 8,
+              "line": 27
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "updateBrand",
+        "PmsBrandService.java",
+        28,
+        "PmsBrandServiceImpl.java",
+        47
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 46
+            },
+            "start": {
+              "character": 15,
+              "line": 46
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "deleteBrand",
+        "PmsBrandController.java",
+        68,
+        "PmsBrandService.java",
+        33
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 32
+            },
+            "start": {
+              "character": 8,
+              "line": 32
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "deleteBrand",
+        "PmsBrandService.java",
+        33,
+        "PmsBrandServiceImpl.java",
+        65
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 64
+            },
+            "start": {
+              "character": 15,
+              "line": 64
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "deleteBrand",
+        "PmsBrandController.java",
+        98,
+        "PmsBrandService.java",
+        38
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 37
+            },
+            "start": {
+              "character": 8,
+              "line": 37
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "deleteBrand",
+        "PmsBrandService.java",
+        38,
+        "PmsBrandServiceImpl.java",
+        70
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 69
+            },
+            "start": {
+              "character": 15,
+              "line": 69
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "listBrand",
+        "PmsBrandController.java",
+        83,
+        "PmsBrandService.java",
+        43
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "listBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 42
+            },
+            "start": {
+              "character": 19,
+              "line": 42
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "listBrand",
+        "PmsBrandService.java",
+        43,
+        "PmsBrandServiceImpl.java",
+        77
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "listBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 35,
+              "line": 76
+            },
+            "start": {
+              "character": 26,
+              "line": 76
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "getBrand",
+        "PmsBrandController.java",
+        91,
+        "PmsBrandService.java",
+        48
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "getBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 47
+            },
+            "start": {
+              "character": 13,
+              "line": 47
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "getBrand",
+        "PmsBrandService.java",
+        48,
+        "PmsBrandServiceImpl.java",
+        92
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "getBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 91
+            },
+            "start": {
+              "character": 20,
+              "line": 91
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "updateShowStatus",
+        "PmsBrandController.java",
+        111,
+        "PmsBrandService.java",
+        53
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateShowStatus",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 52
+            },
+            "start": {
+              "character": 8,
+              "line": 52
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "updateShowStatus",
+        "PmsBrandService.java",
+        53,
+        "PmsBrandServiceImpl.java",
+        97
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateShowStatus",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 31,
+              "line": 96
+            },
+            "start": {
+              "character": 15,
+              "line": 96
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "updateFactoryStatus",
+        "PmsBrandController.java",
+        124,
+        "PmsBrandService.java",
+        58
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateFactoryStatus",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 57
+            },
+            "start": {
+              "character": 8,
+              "line": 57
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "updateFactoryStatus",
+        "PmsBrandService.java",
+        58,
+        "PmsBrandServiceImpl.java",
+        106
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "updateFactoryStatus",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 34,
+              "line": 105
+            },
+            "start": {
+              "character": 15,
+              "line": 105
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/service/impl/PmsBrandServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectByPrimaryKey",
+        "PmsBrandServiceImpl.java",
+        93,
+        "PmsBrandMapper.java",
+        23
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectByPrimaryKey",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 31,
+              "line": 22
+            },
+            "start": {
+              "character": 13,
+              "line": 22
+            }
+          },
+          "uri": "file:///real/mall-mbg/src/main/java/com/macro/mall/mapper/PmsBrandMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "routes",
+        "/listAll",
+        "PmsBrandController.java",
+        29,
+        "PmsBrandController.java",
+        29,
+        "/brand/listAll",
+        "GET",
+        [
+          "DemoController.java",
+          32,
+          "/brand/listAll"
+        ]
+      ],
+      "complete": true,
+      "coreDirect": null,
+      "items": [
+        {
+          "confidence": "exact",
+          "direction": "definition",
+          "method": "GET",
+          "path": "/brand/listAll",
+          "range": {
+            "end": {
+              "character": 37,
+              "line": 28
+            },
+            "start": {
+              "character": 29,
+              "line": 28
+            }
+          },
+          "revision": 1,
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java",
+          "workspaceId": "W"
+        },
+        {
+          "confidence": "exact",
+          "direction": "definition",
+          "method": "GET",
+          "path": "/brand/listAll",
+          "range": {
+            "end": {
+              "character": 43,
+              "line": 31
+            },
+            "start": {
+              "character": 29,
+              "line": 31
+            }
+          },
+          "revision": 1,
+          "uri": "file:///real/mall-demo/src/main/java/com/macro/mall/demo/controller/DemoController.java",
+          "workspaceId": "W"
+        }
+      ],
+      "outcome": "expectedMultiple",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "references",
+        "deleteBrand",
+        "PmsBrandService.java",
+        33,
+        "PmsBrandController.java",
+        68
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 44,
+              "line": 67
+            },
+            "start": {
+              "character": 33,
+              "line": 67
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "references",
+        "deleteBrand",
+        "PmsBrandService.java",
+        38,
+        "PmsBrandController.java",
+        98
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 44,
+              "line": 97
+            },
+            "start": {
+              "character": 33,
+              "line": 97
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "references",
+        "listAllBrand",
+        "PmsBrandService.java",
+        17,
+        "PmsBrandController.java",
+        32
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "listAllBrand",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 61,
+              "line": 31
+            },
+            "start": {
+              "character": 49,
+              "line": 31
+            }
+          },
+          "uri": "file:///real/mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    }
+  ],
+  "ruoyi": [
+    {
+      "case": [
+        "definition",
+        "selectUserList",
+        "SysUserServiceImpl.java",
+        246,
+        "SysUserServiceImpl.java",
+        77
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 76
+            },
+            "start": {
+              "character": 25,
+              "line": 76
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserList",
+        "SysUserController.java",
+        64,
+        "ISysUserService.java",
+        20
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 19
+            },
+            "start": {
+              "character": 25,
+              "line": 19
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "selectUserList",
+        "ISysUserService.java",
+        20,
+        "SysUserServiceImpl.java",
+        77
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 76
+            },
+            "start": {
+              "character": 25,
+              "line": 76
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserList",
+        "SysUserServiceImpl.java",
+        79,
+        "SysUserMapper.java",
+        21
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 20
+            },
+            "start": {
+              "character": 25,
+              "line": 20
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserList",
+        "SysUserMapper.java",
+        21,
+        "SysUserMapper.xml",
+        60
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "statement",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 59
+            },
+            "start": {
+              "character": 16,
+              "line": 59
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserList",
+        "SysUserMapper.xml",
+        60,
+        "SysUserMapper.java",
+        21
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 20
+            },
+            "start": {
+              "character": 25,
+              "line": 20
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "selectUserById",
+        "ISysUserService.java",
+        52,
+        "SysUserServiceImpl.java",
+        127
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 126
+            },
+            "start": {
+              "character": 19,
+              "line": 126
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserById",
+        "SysUserServiceImpl.java",
+        129,
+        "SysUserMapper.java",
+        53
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 52
+            },
+            "start": {
+              "character": 19,
+              "line": 52
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserById",
+        "SysUserMapper.java",
+        53,
+        "SysUserMapper.xml",
+        129
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "statement",
+          "name": "selectUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 128
+            },
+            "start": {
+              "character": 13,
+              "line": 128
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserById",
+        "SysUserMapper.xml",
+        129,
+        "SysUserMapper.java",
+        53
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 52
+            },
+            "start": {
+              "character": 19,
+              "line": 52
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "selectUserByUserName",
+        "ISysUserService.java",
+        44,
+        "SysUserServiceImpl.java",
+        115
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserByUserName",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 114
+            },
+            "start": {
+              "character": 19,
+              "line": 114
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserByUserName",
+        "SysUserServiceImpl.java",
+        117,
+        "SysUserMapper.java",
+        45
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserByUserName",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 44
+            },
+            "start": {
+              "character": 19,
+              "line": 44
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserByUserName",
+        "SysUserMapper.java",
+        45,
+        "SysUserMapper.xml",
+        124
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "statement",
+          "name": "selectUserByUserName",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 123
+            },
+            "start": {
+              "character": 13,
+              "line": 123
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserByUserName",
+        "SysUserMapper.xml",
+        124,
+        "SysUserMapper.java",
+        45
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserByUserName",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 44
+            },
+            "start": {
+              "character": 19,
+              "line": 44
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "implementation",
+        "deleteUserById",
+        "ISysUserService.java",
+        198,
+        "SysUserServiceImpl.java",
+        460
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 459
+            },
+            "start": {
+              "character": 15,
+              "line": 459
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "deleteUserById",
+        "SysUserServiceImpl.java",
+        466,
+        "SysUserMapper.java",
+        114
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 113
+            },
+            "start": {
+              "character": 15,
+              "line": 113
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "deleteUserById",
+        "SysUserMapper.java",
+        114,
+        "SysUserMapper.xml",
+        216
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "statement",
+          "name": "deleteUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 215
+            },
+            "start": {
+              "character": 13,
+              "line": 215
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "deleteUserById",
+        "SysUserMapper.xml",
+        216,
+        "SysUserMapper.java",
+        114
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "deleteUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 113
+            },
+            "start": {
+              "character": 15,
+              "line": 113
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserVo",
+        "SysUserMapper.xml",
+        125,
+        "SysUserMapper.xml",
+        50
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "sql",
+          "name": "selectUserVo",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 22,
+              "line": 49
+            },
+            "start": {
+              "character": 10,
+              "line": 49
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserById",
+        "SysUserController.java",
+        108,
+        "ISysUserService.java",
+        52
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserById",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 51
+            },
+            "start": {
+              "character": 19,
+              "line": 51
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "routes",
+        "/list",
+        "SysUserController.java",
+        60,
+        "SysUserController.java",
+        60,
+        "/system/user/list",
+        "GET"
+      ],
+      "complete": true,
+      "coreDirect": null,
+      "items": [
+        {
+          "confidence": "exact",
+          "direction": "definition",
+          "method": "GET",
+          "path": "/system/user/list",
+          "range": {
+            "end": {
+              "character": 22,
+              "line": 59
+            },
+            "start": {
+              "character": 17,
+              "line": 59
+            }
+          },
+          "revision": 1,
+          "uri": "file:///real/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+          "workspaceId": "W"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "definition",
+        "selectUserByUserName",
+        "SysUserServiceImpl.java",
+        515,
+        "SysUserMapper.java",
+        45
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserByUserName",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 39,
+              "line": 44
+            },
+            "start": {
+              "character": 19,
+              "line": 44
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "references",
+        "selectUserList",
+        "ISysUserService.java",
+        20,
+        "SysUserController.java",
+        64,
+        null,
+        null,
+        [
+          "SysUserController.java",
+          73,
+          "selectUserList"
+        ]
+      ],
+      "complete": true,
+      "coreDirect": false,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 55,
+              "line": 63
+            },
+            "start": {
+              "character": 41,
+              "line": 63
+            }
+          },
+          "uri": "file:///real/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java"
+        },
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 55,
+              "line": 72
+            },
+            "start": {
+              "character": 41,
+              "line": 72
+            }
+          },
+          "uri": "file:///real/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java"
+        }
+      ],
+      "outcome": "expectedMultiple",
+      "status": "ok"
+    },
+    {
+      "case": [
+        "references",
+        "selectUserList",
+        "SysUserMapper.java",
+        21,
+        "SysUserServiceImpl.java",
+        79
+      ],
+      "complete": true,
+      "coreDirect": true,
+      "items": [
+        {
+          "confidence": "exact",
+          "kind": "method",
+          "name": "selectUserList",
+          "providerId": "java",
+          "range": {
+            "end": {
+              "character": 40,
+              "line": 78
+            },
+            "start": {
+              "character": 26,
+              "line": 78
+            }
+          },
+          "uri": "file:///real/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+        }
+      ],
+      "outcome": "hit",
+      "status": "ok"
+    }
+  ]
+}

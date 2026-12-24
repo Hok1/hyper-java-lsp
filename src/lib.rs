@@ -1,0 +1,192 @@
+//! Offline Java navigation. Host-authorized sources are consumed one at a time.
+//! JavaProvider is the shared Core entry. Provider retains standalone JSON compatibility.
+mod java;
+mod mybatis;
+use java::parse;
+use mybatis::mapper;
+mod config;
+pub use config::supported as is_application_config;
+mod adapter;
+mod maven;
+pub use adapter::*;
+use std::collections::HashMap;
+use tree_sitter::{Node, Parser};
+#[derive(Clone)]
+struct Site {
+    kind: &'static str,
+    name: String,
+    owner: std::sync::Arc<str>,
+    line: u32,
+    col: u32,
+    end: u32,
+    call: bool,
+    args: Box<[String]>,
+}
+struct Span {
+    line: u32,
+    col: u32,
+    end: u32,
+}
+struct ChainStep {
+    name: String,
+    arity: usize,
+    argument: Option<String>,
+}
+#[derive(Default)]
+struct Unit {
+    syntax_gap: bool,
+    competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
+    uses: std::collections::BTreeMap<String, Vec<Span>>,
+    builders: Vec<String>,
+    nested: Vec<(usize, usize, String, String)>,
+    base: std::collections::BTreeMap<String, String>,
+    chains: std::collections::BTreeMap<usize, Vec<ChainStep>>,
+    types: Vec<(usize, String)>,
+    beans: std::collections::BTreeMap<usize, Bean>,
+    injections: std::collections::BTreeMap<usize, (String, Option<String>)>,
+    accessors: std::collections::BTreeMap<(String, String, usize), String>,
+    routes: Vec<Route>,
+    sites: Vec<Site>,
+    parents: std::collections::BTreeMap<String, Vec<String>>,
+}
+struct Route {
+    dynamic: bool,
+    method: String,
+    path: String,
+    line: usize,
+    col: usize,
+    end: usize,
+}
+fn children(n: Node) -> Vec<Node> {
+    n.named_children(&mut n.walk()).collect()
+}
+fn field<'a>(n: Node<'a>, key: &str) -> Option<Node<'a>> {
+    n.child_by_field_name(key)
+}
+impl Unit {
+    // Sorted by site index during extraction; avoid per-file hash table allocation.
+    fn type_at(&self, index: usize) -> Option<&String> {
+        self.types
+            .binary_search_by_key(&index, |(i, _)| *i)
+            .ok()
+            .map(|i| &self.types[i].1)
+    }
+}
+struct Bean {
+    name: String,
+    primary: bool,
+    ty: String,
+}
+fn annotation_string(n: Node, s: &str, keys: &[&str]) -> Option<String> {
+    let modifiers = n.named_child(0).filter(|m| m.kind() == "modifiers")?;
+    for a in children(modifiers) {
+        if field(a, "name")
+            .is_some_and(|v| keys.contains(&s[v.byte_range()].rsplit('.').next().unwrap()))
+            && let Some(args) = field(a, "arguments")
+        {
+            for arg in children(args) {
+                let value = if arg.kind() == "element_value_pair" {
+                    if !field(arg, "key")
+                        .is_some_and(|v| matches!(&s[v.byte_range()], "value" | "name" | "prefix"))
+                    {
+                        continue;
+                    }
+                    field(arg, "value").unwrap_or(arg)
+                } else {
+                    arg
+                };
+                if value.kind() == "string_literal" {
+                    return Some(s[value.byte_range()].trim_matches('"').into());
+                }
+            }
+        }
+    }
+    None
+}
+fn annotated(n: Node, s: &str, keys: &[&str]) -> bool {
+    n.named_child(0)
+        .filter(|m| m.kind() == "modifiers")
+        .is_some_and(|m| {
+            children(m).into_iter().any(|a| {
+                field(a, "name")
+                    .is_some_and(|v| keys.contains(&s[v.byte_range()].rsplit('.').next().unwrap()))
+            })
+        })
+}
+impl Site {
+    fn accepts(&self, call: &Site, siblings: &[Site]) -> bool {
+        if self.args.len() != call.args.len() {
+            return false;
+        }
+        let mut boxed = false;
+        for (param, arg) in self.args.iter().zip(&call.args) {
+            if param == arg || param == "?" || arg == "?" {
+                continue;
+            }
+            let pair = |a: &str, b: &str| {
+                matches!(
+                    (a, b),
+                    ("Long", "long")
+                        | ("Integer", "int")
+                        | ("Boolean", "boolean")
+                        | ("Double", "double")
+                        | ("Float", "float")
+                        | ("Short", "short")
+                        | ("Byte", "byte")
+                        | ("Character", "char")
+                )
+            };
+            if !pair(param, arg) && !pair(arg, param) {
+                return false;
+            }
+            boxed = true;
+        }
+        !boxed
+            || !siblings.iter().any(|m| {
+                !m.call && m.owner == self.owner && m.name == self.name && m.args == call.args
+            })
+    }
+}
+
+impl Unit {
+    fn type_hit(&self, line: usize, col: usize) -> Option<Site> {
+        for (ty, spans) in &self.uses {
+            if let Some(span) = spans.iter().find(|v| {
+                v.line as usize == line && (v.col as usize..v.end as usize).contains(&col)
+            }) {
+                return Some(Site {
+                    kind: "type",
+                    owner: ty.as_str().into(),
+                    name: ty.rsplit('.').next()?.into(),
+                    line: span.line,
+                    col: span.col,
+                    end: span.end,
+                    call: true,
+                    args: Box::default(),
+                });
+            }
+        }
+        None
+    }
+}
+
+impl Unit {
+    // Keep repeated qualified names shared only inside their owning file.
+    fn compact(&mut self) {
+        let mut owners = std::collections::HashSet::new();
+        for site in &mut self.sites {
+            if let Some(existing) = owners.get(&site.owner) {
+                site.owner = std::sync::Arc::clone(existing);
+            } else {
+                owners.insert(site.owner.clone());
+            }
+
+            site.name.shrink_to_fit();
+        }
+        for (_, name) in &mut self.types {
+            name.shrink_to_fit()
+        }
+        self.sites.shrink_to_fit();
+        self.types.shrink_to_fit();
+    }
+}

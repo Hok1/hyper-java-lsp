@@ -52,3 +52,9 @@ H1 尚未冻结，开发可先使用 [契约](contract.md) 和 [示例](fixtures
 ~~~
 
 本次划分沿用已确认的产品范围。H1 字段、命令拼写、实现顺序与夹具是建议的首版协作约定，由 Core 在 G0 完成编译验证。
+
+本仓当前阶段见 [Java 接入 Core 回执](core-handoff.md)，历史记录见 [独立工程回执](real-handoff.md)和[首轮回执](handoff.md)。
+
+[Java G0 单查询复验与 Desktop G1 接入](query-coverage.md)
+
+[Java G2 实际路由与 Web 双向复核](g2/README.md)

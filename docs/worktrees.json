@@ -1,0 +1,24 @@
+{
+  "project": "dcaa93b3150352e5044708d7211b5bed0af4509f",
+  "commit": "d89f454960de94c69fd1c48e1b93d4397b2b1a16",
+  "rows": [
+    {
+      "root": "base",
+      "file": "mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java",
+      "line": 17,
+      "confidence": "exact"
+    },
+    {
+      "root": "shift",
+      "file": "mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java",
+      "line": 22,
+      "confidence": "exact"
+    },
+    {
+      "root": "base",
+      "file": "mall-admin/src/main/java/com/macro/mall/service/PmsBrandService.java",
+      "line": 17,
+      "confidence": "exact"
+    }
+  ]
+}
