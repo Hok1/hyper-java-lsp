@@ -1,10 +1,32 @@
 use super::*;
 
 pub(super) fn parse(parser: &mut Parser, s: &str) -> Unit {
+    #[cfg(test)]
+    let parse_timer = crate::route_probe::start("tree");
     let tree = parser.parse(s, None).unwrap();
+    #[cfg(test)]
+    drop(parse_timer);
     from_tree(&tree, s)
 }
 pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
+    extract(tree, s, false)
+}
+// The extractor recognizes only annotation names ending in Mapping.
+// Do not infer relevance from file names, packages, or Controller stereotypes.
+pub(super) fn may_map(s: &str) -> bool {
+    s.contains("Mapping")
+}
+pub(super) fn routes(parser: &mut Parser, s: &str) -> Option<Unit> {
+    #[cfg(test)]
+    let timer = crate::route_probe::start("tree");
+    let tree = parser.parse(s, None)?;
+    #[cfg(test)]
+    drop(timer);
+    Some(extract(&tree, s, true))
+}
+fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
+    #[cfg(test)]
+    let _timer = crate::route_probe::start("unit");
     let mut unit = Unit {
         syntax_gap: tree.root_node().has_error(),
         ..Default::default()
@@ -86,6 +108,25 @@ pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
         }
     };
     while let Some((n, mut owner)) = stack.pop() {
+        if routes_only {
+            if !may_map(text(n)) {
+                continue;
+            }
+            if !matches!(
+                n.kind(),
+                "annotation"
+                    | "marker_annotation"
+                    | "class_declaration"
+                    | "interface_declaration"
+                    | "record_declaration"
+                    | "enum_declaration"
+            ) {
+                for child in children(n).into_iter().rev() {
+                    stack.push((child, owner.clone()))
+                }
+                continue;
+            }
+        }
         let name = field(n, "name");
         match n.kind() {
             "class_declaration"
@@ -102,6 +143,12 @@ pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
                 } else {
                     format!("{owner}.{short}")
                 };
+                if routes_only {
+                    for child in children(n).into_iter().rev() {
+                        stack.push((child, owner.clone()))
+                    }
+                    continue;
+                }
                 if let Some(id) = name {
                     let col = s[..id.start_byte()]
                         .rsplit('\n')
@@ -215,6 +262,8 @@ pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
                 }
             }
             "annotation" | "marker_annotation" => {
+                #[cfg(test)]
+                let _annotation_timer = crate::route_probe::start("annotations");
                 if name.map(text) == Some("Value")
                     && let Some(lit) = field(n, "arguments").and_then(|v| v.named_child(0))
                     && lit.kind() == "string_literal"

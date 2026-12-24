@@ -47,7 +47,7 @@ impl JavaFacts {
     pub fn install(rt: &Runtime, working_bytes: usize) -> Result<Self> {
         let analysis = Analysis {
             provider: "java".into(),
-            version: 1,
+            version: 2,
             config: "java:tree-sitter-java-0.23.5:null".into(),
         };
         let parses = Arc::new(AtomicUsize::new(0));
@@ -67,11 +67,17 @@ impl JavaFacts {
                 .set_language(&tree_sitter_java::LANGUAGE.into())
                 .map_err(|_| Error::Invalid)?;
             calls.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            let parse_timer = crate::route_probe::start("tree");
             let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
-            let unit = crate::java::from_tree(&tree, text);
+            #[cfg(test)]
+            drop(parse_timer);
+            let mut unit = crate::java::from_tree(&tree, text);
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
+            #[cfg(test)]
+            let decl_timer = crate::route_probe::start("declarations");
             let file = views::from_tree(
                 Document {
                     uri: uri.into(),
@@ -88,14 +94,22 @@ impl JavaFacts {
                     Error::Invalid
                 }
             })?;
+            #[cfg(test)]
+            drop(decl_timer);
             drop(tree);
             // Separate sections so a structure query never needs to materialize a Unit.
-            let mut bytes = vec![0; 4];
+            #[cfg(test)]
+            let _timer = crate::route_probe::start("encode");
+            let mut bytes = vec![0; 8];
             let mut sink = Sink {
                 bytes: &mut bytes,
                 limit: working_bytes / 2,
                 cancel: c,
             };
+            // Keep the route projection in the same fact, exactly once.
+            sink.encode(&std::mem::take(&mut unit.routes))?;
+            let routes_end = u32::try_from(sink.bytes.len()).map_err(|_| Error::BudgetExceeded)?;
+            sink.bytes[4..8].copy_from_slice(&routes_end.to_le_bytes());
             sink.encode(&unit)?;
             drop(unit);
             let boundary = u32::try_from(sink.bytes.len()).map_err(|_| Error::BudgetExceeded)?;
@@ -127,34 +141,47 @@ pub(super) struct Shared {
     session: Arc<Session>,
     analysis: Analysis,
 }
+enum Section {
+    Routes,
+    Unit,
+    Declarations,
+}
 impl Shared {
     fn read<T: serde::de::DeserializeOwned>(
         &self,
         uri: &str,
         c: &Cancellation,
-        unit: bool,
+        part: Section,
     ) -> Result<T> {
         let view = self.session.view(&self.analysis, uri)?;
         let facts = self.session.facts(&view, c)?;
         let bytes = facts.as_slice();
-        let header = bytes.first_chunk::<4>().ok_or(Error::Invalid)?;
-        let split = u32::from_le_bytes(*header) as usize;
-        if split <= 4 || split >= bytes.len() {
+        let header = bytes.first_chunk::<8>().ok_or(Error::Invalid)?;
+        let end = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let routes_end = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        if routes_end <= 8 || end <= routes_end || end >= bytes.len() {
             return Err(Error::Invalid);
         }
-        let section = if unit {
-            bytes.get(4..split)
-        } else {
-            bytes.get(split..)
-        }
-        .ok_or(Error::Invalid)?;
+        let section = match part {
+            Section::Routes => &bytes[8..routes_end],
+            Section::Unit => &bytes[routes_end..end],
+            Section::Declarations => &bytes[end..],
+        };
+        #[cfg(test)]
+        let _timer = crate::route_probe::start("decode");
         serde_json::from_slice(section).map_err(|_| Error::Invalid)
     }
+    pub(super) fn route_unit(&self, uri: &str, c: &Cancellation) -> Result<Unit> {
+        Ok(Unit {
+            routes: self.read(uri, c, Section::Routes)?,
+            ..Unit::default()
+        })
+    }
     pub(super) fn unit(&self, uri: &str, c: &Cancellation) -> Result<Unit> {
-        self.read(uri, c, true)
+        self.read(uri, c, Section::Unit)
     }
     pub(super) fn declarations(&self, doc: Document, c: &Cancellation) -> Result<views::File> {
-        let file: views::File = self.read(&doc.uri, c, false)?;
+        let file: views::File = self.read(&doc.uri, c, Section::Declarations)?;
         Ok(file.bind(doc))
     }
 }

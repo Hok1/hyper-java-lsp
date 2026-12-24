@@ -124,6 +124,8 @@ impl JavaProvider {
         let local = self.shared.is_some() && r.operation == Operation::DocumentSymbol;
         let mut cost = 65536usize;
         let mut inputs = BTreeMap::new();
+        #[cfg(test)]
+        let input_timer = crate::route_probe::start("inputs");
         let mut paths: std::collections::BTreeSet<_> = if local {
             Default::default()
         } else {
@@ -138,6 +140,10 @@ impl JavaProvider {
         } else {
             &mut *retained
         };
+        // A full legacy cache already contains routes. A cold route query
+        // must not fill it with unrelated semantic units.
+        let route_only =
+            r.operation == Operation::Routes && cache.as_ref().is_none_or(|old| old.route_only);
         let epoch = {
             let edits = runtime.edits.lock().map_err(|_| Error::Unavailable)?;
             if let Some(uris) = edits.uris.get(&r.session_id) {
@@ -168,31 +174,39 @@ impl JavaProvider {
             }
             inputs.insert(uri, snap);
         }
+        #[cfg(test)]
+        drop(input_timer);
         if let Some(d) = &r.document
             && inputs.get(&d.uri).ok_or(Error::Missing)?.version != d.version
         {
             return Err(Error::Stale);
         }
-        if !cache.as_ref().is_some_and(|old| old.matches(r, &inputs)) {
+        #[cfg(test)]
+        let build_timer = crate::route_probe::start("build");
+        if !cache
+            .as_ref()
+            .is_some_and(|old| old.route_only == route_only && old.matches(r, &inputs))
+        {
             // Never accept a cursor from a discarded cache, even at the same disk revision.
             let generation = self
                 .shared
                 .as_ref()
                 .map_or_else(generation, |s| s.generation);
             // Keep only units whose URI and immutable source still agree.
-            let mut files = if let Some(mut old) = cache.take() {
-                old.engine.files.retain(|uri, _| {
-                    inputs
-                        .get(uri)
-                        .zip(old.inputs.get(uri))
-                        .is_some_and(|(new, prior)| {
-                            Arc::ptr_eq(&new.text, &prior.text) || new.text == prior.text
-                        })
-                });
-                old.engine.files
-            } else {
-                BTreeMap::<String, Unit>::new()
-            };
+            let mut files =
+                if let Some(mut old) = cache.take().filter(|old| old.route_only == route_only) {
+                    old.engine.files.retain(|uri, _| {
+                        inputs
+                            .get(uri)
+                            .zip(old.inputs.get(uri))
+                            .is_some_and(|(new, prior)| {
+                                Arc::ptr_eq(&new.text, &prior.text) || new.text == prior.text
+                            })
+                    });
+                    old.engine.files
+                } else {
+                    BTreeMap::<String, Unit>::new()
+                };
             let mut modules = maven::Modules::default();
             let mut parser = Parser::new();
             parser
@@ -206,6 +220,17 @@ impl JavaProvider {
                     continue;
                 }
                 let text = &snap.text;
+                if route_only {
+                    if uri.ends_with(".java") && crate::java::may_map(text) {
+                        let unit = if let Some(shared) = &self.shared {
+                            shared.route_unit(uri, c)?
+                        } else {
+                            crate::java::routes(&mut parser, text).ok_or(Error::Unavailable)?
+                        };
+                        files.insert(uri.clone(), unit);
+                    }
+                    continue;
+                }
                 if uri.ends_with("/pom.xml") {
                     modules.add(uri, text);
                     continue;
@@ -231,13 +256,22 @@ impl JavaProvider {
                 revision: r.revision,
             };
             *cache = Some(Cached {
+                route_only,
                 engine,
                 inputs,
                 session: r.session_id.clone(),
             });
         }
+        #[cfg(test)]
+        drop(build_timer);
         let state = cache.as_ref().ok_or(Error::Unavailable)?;
+        #[cfg(test)]
+        let query_timer = crate::route_probe::start("output");
         let value = query(&state.engine)?;
+        #[cfg(test)]
+        drop(query_timer);
+        #[cfg(test)]
+        let _timer = crate::route_probe::start("validate");
         for (uri, before) in &state.inputs {
             if c.cancelled() {
                 return Err(Error::Cancelled);
@@ -331,6 +365,7 @@ fn same(a: &Snapshot, b: &Snapshot) -> bool {
         && (Arc::ptr_eq(&a.text, &b.text) || a.text == b.text)
 }
 struct Cached {
+    route_only: bool,
     engine: Provider,
     inputs: BTreeMap<String, Snapshot>,
     session: String,
