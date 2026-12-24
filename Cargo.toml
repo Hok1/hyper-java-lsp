@@ -19,3 +19,9 @@ strip = true
 
 [features]
 sources-jar = ["dep:zip"]
+
+[profile.compact]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
