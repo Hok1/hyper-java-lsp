@@ -2,6 +2,9 @@ use super::*;
 
 pub(super) fn parse(parser: &mut Parser, s: &str) -> Unit {
     let tree = parser.parse(s, None).unwrap();
+    from_tree(&tree, s)
+}
+pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
     let mut unit = Unit {
         syntax_gap: tree.root_node().has_error(),
         ..Default::default()

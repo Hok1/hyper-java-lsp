@@ -134,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "hyper-lsp-core",
  "roxmltree",
+ "serde",
  "serde_json",
  "tree-sitter",
  "tree-sitter-java",
@@ -144,7 +145,7 @@ dependencies = [
 [[package]]
 name = "hyper-lsp-core"
 version = "0.1.0"
-source = "git+https://github.com/Hok1/hyper-lsp-core?rev=ac5c76afda7f66d0abe32e25f8e9d35a874f4aac#ac5c76afda7f66d0abe32e25f8e9d35a874f4aac"
+source = "git+https://github.com/Hok1/hyper-lsp-core?rev=64d3ee84c6891f454077a622d8148971106ce01d#64d3ee84c6891f454077a622d8148971106ce01d"
 dependencies = [
  "serde",
  "serde_json",

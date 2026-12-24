@@ -9,10 +9,12 @@ use std::{
 };
 use tree_sitter::{Node, Parser};
 
-struct File {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct File {
     doc: Document,
     pkg: String,
     imports: BTreeMap<String, String>,
+    #[serde(with = "rows")]
     rows: Vec<Declaration>,
     parents: Vec<(usize, String)>,
     bounds: BTreeMap<usize, Bindings>,
@@ -73,6 +75,14 @@ fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, Status> {
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|_| Status::Error)?;
     let tree = parser.parse(s, None).ok_or(Status::Error)?;
+    from_tree(doc, s, c, &tree)
+}
+pub(super) fn from_tree(
+    doc: Document,
+    s: &str,
+    c: &Cancellation,
+    tree: &tree_sitter::Tree,
+) -> Result<File, Status> {
     let root = tree.root_node();
     let src = Source {
         s,
@@ -248,6 +258,12 @@ fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, Status> {
 }
 
 impl JavaProvider {
+    fn file(&self, doc: Document, text: &str, c: &Cancellation) -> Result<File, Status> {
+        if let Some(shared) = &self.shared {
+            return shared.declarations(doc, c).map_err(super::status);
+        }
+        parse(doc, text, c)
+    }
     fn binding(&self, h: &Handle, q: &HostedQuery) -> Result<Arc<Runtime>, Status> {
         if h.workspace != self.workspace || q.scope().workspace_id != self.workspace {
             return Err(Status::Stale);
@@ -286,7 +302,7 @@ impl HostedProvider for JavaProvider {
         if snap.text.len() > rt.bytes / 8 {
             return Err(Status::Unsupported);
         }
-        let f = parse(s.document.clone(), &snap.text, c)?;
+        let f = self.file(s.document.clone(), &snap.text, c)?;
         page(
             q,
             f.rows
@@ -341,7 +357,7 @@ impl HostedProvider for JavaProvider {
                 return limited();
             };
             budget = left;
-            let file = parse(
+            let file = self.file(
                 Document {
                     uri,
                     version: snap.version,
@@ -377,6 +393,11 @@ impl HostedProvider for JavaProvider {
 }
 
 impl File {
+    pub(super) fn bind(mut self, doc: Document) -> Self {
+        self.doc = doc;
+        self
+    }
+
     fn qualify(&self, name: &str) -> String {
         if name.contains('.') {
             name.into()
@@ -700,4 +721,38 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
             .into(),
     );
     Ok(batch)
+}
+
+// Versioned, Java-private representation. No change to H1 Declaration.
+mod rows {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "Declaration")]
+    struct Row {
+        symbol_id: String,
+        parent_id: Option<String>,
+        name: String,
+        kind: String,
+        range: Range,
+        selection: Range,
+        signature: Option<String>,
+        parameter_types: Option<Vec<Option<String>>>,
+        return_type: Option<String>,
+    }
+    #[derive(Serialize)]
+    struct Ref<'a>(#[serde(with = "Row")] &'a Declaration);
+    #[derive(Deserialize)]
+    struct Owned(#[serde(with = "Row")] Declaration);
+    pub fn serialize<S: serde::Serializer>(v: &[Declaration], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(v.iter().map(Ref))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<Declaration>, D::Error> {
+        Ok(Vec::<Owned>::deserialize(d)?
+            .into_iter()
+            .map(|r| r.0)
+            .collect())
+    }
 }

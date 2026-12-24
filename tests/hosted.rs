@@ -172,15 +172,33 @@ fn overrides(src: &str) -> Vec<(String, String)> {
         [(d.uri.clone(), Arc::from(src))].into_iter().collect(),
     );
     let p = JavaProvider::new("W", Arc::new(host));
-    let h = p.attach("W", serde_json::Value::Null, 4000000).unwrap();
-    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
-    let q = v.query("r", d, None, 100);
-    v.relations(&q, &Cancellation::default())
-        .items
-        .into_iter()
-        .filter(|e| e.kind == RelationKind::Override)
-        .map(|e| (e.source.symbol_id, e.target.symbol_id))
-        .collect()
+    let rt =
+        shared::Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(12_000_000))).unwrap();
+    let facts = hyper_java_lsp::JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[Change::Saved {
+        uri: d.uri.clone(),
+        text: src.into(),
+    }])
+    .unwrap();
+    let shared = facts.provider(rt.session("S").unwrap());
+    let query = |p: &JavaProvider| {
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let epoch = || h.revision();
+        let v = Hosted::new(&h, "S", &epoch, Some(p));
+        let q = v.query("r", d.clone(), None, 100);
+        let page = v.relations(&q, &Cancellation::default());
+        assert_eq!(page.status, Status::Partial);
+        assert!(page.reason.is_some());
+        page.items
+            .into_iter()
+            .filter(|e| e.kind == RelationKind::Override)
+            .map(|e| (e.source.symbol_id, e.target.symbol_id))
+            .collect::<Vec<_>>()
+    };
+    let edges = query(&shared);
+    assert_eq!(edges, query(&p));
+    assert_eq!(facts.parses(), 1);
+    edges
 }
 #[test]
 fn generic_binding() {
@@ -222,6 +240,14 @@ fn bounded() {
 #[test]
 #[ignore = "requires the two local source snapshots"]
 fn real_pairs() {
+    run_pairs(false)
+}
+#[test]
+#[ignore = "requires the two local source snapshots"]
+fn shared_pairs() {
+    run_pairs(true)
+}
+fn run_pairs(shared: bool) {
     for (dir, api, implementation, cases) in [
         (
             "mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-admin/src/main/java/com/macro/mall/service",
@@ -250,7 +276,10 @@ fn real_pairs() {
             uri: format!("file:///fixture/{path}"),
             version: 1,
         });
-        let base = paths
+        let budget = Arc::new(Budget::new(16_000_000));
+        let rt = shared::Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+        let facts = hyper_java_lsp::JavaFacts::install(&rt, 4_000_000).unwrap();
+        let base: std::collections::BTreeMap<String, Arc<str>> = paths
             .iter()
             .zip(&docs)
             .map(|(path, d)| {
@@ -260,13 +289,22 @@ fn real_pairs() {
                 )
             })
             .collect();
-        let p = JavaProvider::new(
-            "W",
-            Arc::new(MemoryHost::new("file:///fixture/", 4000000, 7, base)),
-        );
+        let p = if shared {
+            for (uri, text) in base {
+                rt.apply(&[Change::Saved { uri, text }]).unwrap();
+            }
+            facts.provider(rt.session("S").unwrap())
+        } else {
+            JavaProvider::new(
+                "W",
+                Arc::new(MemoryHost::new("file:///fixture/", 4000000, 7, base)),
+            )
+        };
         let h = p.attach("W", serde_json::Value::Null, 4000000).unwrap();
-        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let epoch = || h.revision();
+        let v = Hosted::new(&h, "S", &epoch, Some(&p));
         let c = Cancellation::default();
+        let mut timings = Vec::new();
         for (sig, a, b, x, y) in cases {
             let span = |line, character| Range {
                 start: pos(line, character),
@@ -280,6 +318,7 @@ fn real_pairs() {
                     Some(selections[i]),
                     20,
                 );
+                let start = std::time::Instant::now();
                 let structure = v.structure(&q, &c);
                 let decl = structure
                     .items
@@ -302,8 +341,32 @@ fn real_pairs() {
                 assert_eq!(edge.confidence, Confidence::Exact);
                 assert_eq!(edge.target.document.uri, docs[1 - i].uri);
                 assert_eq!(edge.target.selection, selections[1 - i]);
+                timings.push(start.elapsed().as_micros());
+                {
+                    let req=serde_json::from_value(serde_json::json!({"contract":"H1","operation":"documentSymbol","workspaceId":"W","revision":h.revision(),"sessionId":"S","requestId":sig,"document":docs[i],"limit":200})).unwrap();
+                    let symbols = collect(&p, &h, &req, &c);
+                    assert!(
+                        symbols
+                            .items
+                            .iter()
+                            .any(|item| item.range == selections[i] && item.name == decl.name)
+                    );
+                }
             }
         }
+        if shared {
+            assert_eq!(facts.parses(), 2);
+        }
+        eprintln!(
+            "{api} shared={shared} pair_us={timings:?} peak={} held={} denials={}",
+            budget.peak(),
+            budget.in_use(),
+            budget.denials()
+        );
+        p.release(&h, None, "done");
+        drop(h);
+        drop(p);
+        assert_eq!(budget.in_use(), 0);
     }
 }
 #[test]

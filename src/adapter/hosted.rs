@@ -7,7 +7,23 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tree_sitter::Parser;
 
+mod shared;
+pub use shared::JavaFacts;
+
+fn generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+fn status(e: Error) -> Status {
+    match e {
+        Error::Cancelled => Status::Cancelled,
+        Error::Stale => Status::Stale,
+        Error::BudgetExceeded => Status::BudgetExceeded,
+        _ => Status::Error,
+    }
+}
 pub struct JavaProvider {
+    shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
     handles: Mutex<Vec<Weak<Attached>>>,
@@ -16,6 +32,7 @@ impl JavaProvider {
     pub fn new(workspace: &str, host: Arc<dyn HostServices>) -> Self {
         Self {
             workspace: workspace.into(),
+            shared: None,
             host,
             handles: Mutex::default(),
         }
@@ -104,10 +121,23 @@ impl JavaProvider {
         if h.revision() != r.revision {
             return Err(Error::Stale);
         }
-        let mut cache = runtime.cache.lock().map_err(|_| Error::Unavailable)?;
+        let local = self.shared.is_some() && r.operation == Operation::DocumentSymbol;
         let mut cost = 65536usize;
         let mut inputs = BTreeMap::new();
-        let mut paths: std::collections::BTreeSet<_> = h.list().into_iter().collect();
+        let mut paths: std::collections::BTreeSet<_> = if local {
+            Default::default()
+        } else {
+            h.list().into_iter().collect()
+        };
+        // Preserve the attachment's serial working allowance. Only the legacy
+        // path retains decoded units across requests.
+        let mut retained = runtime.cache.lock().map_err(|_| Error::Unavailable)?;
+        let mut transient = None;
+        let cache = if self.shared.is_some() {
+            &mut transient
+        } else {
+            &mut *retained
+        };
         let epoch = {
             let edits = runtime.edits.lock().map_err(|_| Error::Unavailable)?;
             if let Some(uris) = edits.uris.get(&r.session_id) {
@@ -145,8 +175,10 @@ impl JavaProvider {
         }
         if !cache.as_ref().is_some_and(|old| old.matches(r, &inputs)) {
             // Never accept a cursor from a discarded cache, even at the same disk revision.
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let generation = self
+                .shared
+                .as_ref()
+                .map_or_else(generation, |s| s.generation);
             // Keep only units whose URI and immutable source still agree.
             let mut files = if let Some(mut old) = cache.take() {
                 old.engine.files.retain(|uri, _| {
@@ -182,6 +214,8 @@ impl JavaProvider {
                     config::parse(uri, text)
                 } else if uri.ends_with(".xml") {
                     mapper(text)
+                } else if let Some(shared) = &self.shared {
+                    shared.unit(uri, c)?
                 } else {
                     parse(&mut parser, text)
                 };
@@ -282,17 +316,9 @@ impl LanguageProvider for JavaProvider {
     }
     fn query(&self, h: &Handle, r: &Request, c: &Cancellation, send: &mut dyn FnMut(Page)) {
         let guard = Delivery::begin(h, r, c);
-        let page = self.run(h, r, c).unwrap_or_else(|e| {
-            r.page(
-                match e {
-                    Error::Cancelled => Status::Cancelled,
-                    Error::Stale => Status::Stale,
-                    Error::BudgetExceeded => Status::BudgetExceeded,
-                    _ => Status::Error,
-                },
-                vec![],
-            )
-        });
+        let page = self
+            .run(h, r, c)
+            .unwrap_or_else(|e| r.page(status(e), vec![]));
         send(guard.finish(page))
     }
 }

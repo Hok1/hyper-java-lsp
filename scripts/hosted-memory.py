@@ -1,4 +1,4 @@
-"""Measure only the Windows debug test child, from the Java repository."""
+"""Compare legacy and shared paths in separate Windows debug test children."""
 import ctypes as ct
 import json
 import subprocess
@@ -15,8 +15,8 @@ class Counters(ct.Structure):
                 ("peak", ct.c_size_t), ("rest", ct.c_size_t * 7)]
 
 
-for _ in range(3):
-    with subprocess.Popen([exe, "--ignored", "--exact", "real_pairs",
+def measure(case):
+    with subprocess.Popen([exe, "--ignored", "--exact", case, "--nocapture",
                            "--test-threads=1"], stdout=subprocess.PIPE) as child:
         result, _ = child.communicate()
         if child.returncode or b"1 passed" not in result:
@@ -26,4 +26,9 @@ for _ in range(3):
         if not ct.windll.psapi.GetProcessMemoryInfo(
                 ct.c_void_p(int(child._handle)), ct.byref(data), data.cb):
             raise ct.WinError()
-        print("PeakWorkingSetSize bytes", data.peak)
+        print(case, "PeakWorkingSetSize bytes", data.peak, flush=True)
+
+
+for _ in range(3):
+    measure("real_pairs")
+    measure("shared_pairs")

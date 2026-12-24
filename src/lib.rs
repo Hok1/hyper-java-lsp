@@ -9,11 +9,13 @@ pub use config::supported as is_application_config;
 mod adapter;
 mod maven;
 pub use adapter::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Site {
-    kind: &'static str,
+    #[serde(deserialize_with = "java_kind")]
+    kind: SiteKind,
     name: String,
     owner: std::sync::Arc<str>,
     line: u32,
@@ -22,17 +24,19 @@ struct Site {
     call: bool,
     args: Box<[String]>,
 }
+#[derive(Serialize, Deserialize)]
 struct Span {
     line: u32,
     col: u32,
     end: u32,
 }
+#[derive(Serialize, Deserialize)]
 struct ChainStep {
     name: String,
     arity: usize,
     argument: Option<String>,
 }
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Unit {
     syntax_gap: bool,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
@@ -44,11 +48,13 @@ struct Unit {
     types: Vec<(usize, String)>,
     beans: std::collections::BTreeMap<usize, Bean>,
     injections: std::collections::BTreeMap<usize, (String, Option<String>)>,
+    #[serde(with = "accessor_map")]
     accessors: std::collections::BTreeMap<(String, String, usize), String>,
     routes: Vec<Route>,
     sites: Vec<Site>,
     parents: std::collections::BTreeMap<String, Vec<String>>,
 }
+#[derive(Serialize, Deserialize)]
 struct Route {
     dynamic: bool,
     method: String,
@@ -72,6 +78,7 @@ impl Unit {
             .map(|i| &self.types[i].1)
     }
 }
+#[derive(Serialize, Deserialize)]
 struct Bean {
     name: String,
     primary: bool,
@@ -188,5 +195,37 @@ impl Unit {
         }
         self.sites.shrink_to_fit();
         self.types.shrink_to_fit();
+    }
+}
+
+// Only Java units use this in-memory codec. Do not intern arbitrary decoded strings.
+type SiteKind = &'static str;
+fn java_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let k = String::deserialize(d)?;
+    [
+        "class",
+        "interface",
+        "record",
+        "enum",
+        "field",
+        "parameter",
+        "constructor",
+        "method",
+        "type",
+        "property",
+    ]
+    .into_iter()
+    .find(|s| *s == k)
+    .ok_or_else(|| serde::de::Error::custom("unknown site kind"))
+}
+mod accessor_map {
+    use super::*;
+    type Key = (String, String, usize);
+    type Map = std::collections::BTreeMap<Key, String>;
+    pub fn serialize<S: serde::Serializer>(v: &Map, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(v.iter())
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Map, D::Error> {
+        Ok(Vec::<(Key, String)>::deserialize(d)?.into_iter().collect())
     }
 }

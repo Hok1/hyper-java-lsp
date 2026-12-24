@@ -769,4 +769,4 @@ impl Provider {
     }
 }
 mod hosted;
-pub use hosted::JavaProvider;
+pub use hosted::{JavaFacts, JavaProvider};
