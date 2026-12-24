@@ -493,7 +493,32 @@ fn canonical(file: &File, ty: &str, env: &Bindings, types: &Types) -> Option<Str
     }
     Some(out)
 }
-// Only follow explicitly resolved nominal supertypes. Parameterized returns stay invariant.
+// Split only outer arguments, preserving nested invariant type arguments.
+fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
+    let Some((base, args)) = name.split_once('<') else {
+        return Some((name, Vec::new()));
+    };
+    let mut depth = 0i32;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let args = args.strip_suffix('>')?;
+    for (i, ch) in args.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth == 0 => return None,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&args[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&args[start..]);
+    (depth == 0 && parts.iter().all(|a| !a.is_empty())).then_some((base, parts))
+}
+
+// Traverse instantiated nominal edges. Never erase arguments to prove covariance.
 fn subtype(actual: &str, expected: &str, types: &Types) -> bool {
     if actual == expected {
         return true;
@@ -520,16 +545,43 @@ fn subtype(actual: &str, expected: &str, types: &Types) -> bool {
         {
             return true;
         }
-        let Some(Some((f, i))) = types.get(&name).copied() else {
+        let Some((base, args)) = applied(&name) else {
             continue;
         };
-        if f.unreliable {
+        let Some(Some((f, i))) = types.get(base).copied() else {
+            continue;
+        };
+        let vars = f.vars.get(&i).map_or(&[][..], Vec::as_slice);
+        if f.unreliable || vars.len() != args.len() || f.bounds.contains_key(&i) {
             continue;
         }
+        let env: Bindings = vars
+            .iter()
+            .cloned()
+            .zip(args.into_iter().map(str::to_owned))
+            .collect();
         for (_, parent) in f.parents.iter().filter(|(idx, _)| *idx == i) {
-            let resolved = f.qualify(parent);
-            if resolved == expected && matches!(types.get(expected), Some(Some(_))) {
+            let compact = parent.split_whitespace().collect::<String>();
+            let Some(resolved) = canonical(f, &compact, &env, types) else {
+                continue;
+            };
+            let Some((target, actual)) = applied(&resolved) else {
+                continue;
+            };
+            let Some(Some((dest, j))) = types.get(target).copied() else {
+                continue;
+            };
+            if dest.unreliable
+                || dest.vars.get(&j).map_or(0, Vec::len) != actual.len()
+                || dest.bounds.contains_key(&j)
+            {
+                continue;
+            }
+            if resolved == expected {
                 return true;
+            }
+            if todo.len() >= 64 {
+                return false;
             }
             todo.push(resolved);
         }
@@ -548,7 +600,12 @@ fn method_key(
         .iter()
         .map(|p| canonical(file, p.as_ref()?, env, types))
         .collect::<Option<_>>()?;
-    Some((args, canonical(file, d.return_type.as_ref()?, env, types)?))
+    let ret = d
+        .return_type
+        .as_ref()?
+        .split_whitespace()
+        .collect::<String>();
+    Some((args, canonical(file, &ret, env, types)?))
 }
 fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Relation> {
     use RelationKind::*;
@@ -625,11 +682,9 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                 }
                 work -= 1;
                 let compact = name.split_whitespace().collect::<String>();
-                let (base, args) = compact
-                    .split_once('<')
-                    .map_or((compact.as_str(), ""), |(b, a)| {
-                        (b, a.strip_suffix('>').unwrap_or(""))
-                    });
+                let Some((base, args)) = applied(&compact) else {
+                    continue;
+                };
                 if nested.contains(base) {
                     continue;
                 }
@@ -644,23 +699,14 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                     continue;
                 }
                 let vars = api.vars.get(&j).map_or(&[][..], Vec::as_slice);
-                let mut depth = 0i32;
                 let Some(actual) = args
-                    .split(|ch| {
-                        match ch {
-                            '<' => depth += 1,
-                            '>' => depth -= 1,
-                            _ => {}
-                        }
-                        ch == ',' && depth == 0
-                    })
-                    .filter(|a| !a.is_empty())
+                    .into_iter()
                     .map(|a| canonical(owner, a, &bindings, &types))
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
                 };
-                if actual.len() != vars.len() || depth != 0 {
+                if actual.len() != vars.len() {
                     continue;
                 }
                 let env: Bindings = vars.iter().cloned().zip(actual).collect();
