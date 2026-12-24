@@ -166,3 +166,43 @@ fn real_provider_restart() {
     rt.try_revoke().unwrap();
     assert!(rt.session("X").is_err());
 }
+
+#[test]
+fn route_restart_changes_only_one_saved_file() {
+    let dir = Cache::new();
+    for (path, parses, hits) in [
+        ("/list", 2, 0),
+        ("/list", 0, 2),
+        ("/new", 1, 1),
+        ("/new", 0, 2),
+    ] {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        for (name, suffix) in [("A", path), ("B", "/fixed")] {
+            rt.apply(&[Change::Saved {
+                uri: format!("file:///fixture/{name}.java"),
+                text: format!(r#"@RequestMapping("/api") class {name} {{ @GetMapping("{suffix}") void run(){{}} }}"#).into(),
+            }]).unwrap();
+        }
+        let p = java.provider(rt.session("A").unwrap());
+        let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+        let req = serde_json::from_value(serde_json::json!({
+            "contract":"H1","operation":"routes","query":"/","workspaceId":"W",
+            "sessionId":"A","revision":h.revision(),"requestId":"batch","limit":200
+        }))
+        .unwrap();
+        for _ in 0..2 {
+            let rows = p.routes(&h, &req, &Cancellation::default()).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].path, format!("/api{path}"));
+            assert_eq!(rows[1].path, "/api/fixed");
+            assert!(
+                rows.iter()
+                    .all(|r| r.method == "GET" && r.confidence == Confidence::Exact)
+            );
+        }
+        assert_eq!(java.parses(), parses);
+        assert_eq!(rt.cache_stats().unwrap().hits, hits);
+        p.release(&h, None, "done");
+    }
+}

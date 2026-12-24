@@ -1,6 +1,6 @@
-# Java v0.1.1 共享事实与可选持久化
+# Java v0.1.2 共享事实与可选持久化
 
-Windows x64，Core c858cb3d92c7a27d12889955dde39d75f1a446bd。默认库和预编译 CLI 使用内存。需要磁盘复用时从同版源码构建，预先创建仅当前用户可访问的项目外专用目录。以下 PowerShell 示例中的环境变量为该目录的绝对路径和宿主分配的稳定授权域 ID。
+Windows x64，Core ed86aef4d103926b6fc4e886313b61a19bd41fe3。默认库和预编译 CLI 使用内存。需要磁盘复用时从同版源码构建，预先创建仅当前用户可访问的项目外专用目录。以下 PowerShell 示例中的环境变量为该目录的绝对路径和宿主分配的稳定授权域 ID。
 
 ~~~powershell
 cargo build --locked --features persistent
@@ -12,7 +12,9 @@ cargo build --locked --features persistent
 
 宿主每授权域及 Worktree 持有一个 Core Runtime。默认 new，显式启用 persistent 后可使用 open_cached。调用一次 JavaFacts::install_configured，提供非秘密的稳定分析配置标识。宿主 apply 已授权 Rescan 或 Saved，按会话调用 java.provider(rt.session(id)?)，按原 H1 或 Hosted 接口查询。仅以 Edit 传草稿。依赖变化时调用 rt.invalidate(java.analysis(), affected_uris)，撤权使用 try_revoke。关闭须释放 Provider、会话及 Runtime。拒绝旧目录时先重新确认权限，再用新目录或内存冷启动。检查 cache_stats 的 reserved_bytes 和 last_error 识别磁盘降级。无 Java 私有长期数据库。
 
-## Windows Debug 定向验证
+## v0.1.1 的 Windows Debug 定向验证
+
+以下为旧版实测。v0.1.2 采用 Java 提取版本 3，旧事实首次需要重算。[候选代码实测](java-candidate-validation.md)使用上一版 Core。更新 Core 后的相容性由 Windows CI 验证，未重复本机工程计时。
 
 cargo test -j1 --locked --offline --features persistent --test persistent 验证 CLI 两个独立进程 index → query，首次 3 次解析，重开 3 命中、0 解析，定义列 21。Hosted 两会话同一保存文件各轮合计解析次数依次为 1、0、1、1、1、0，对应冷启动、重开、改签名、显式失效、配置变化和新配置重开。另测取消、草稿不增加写入、跨域拒绝和撤权。mall 和 RuoYi 既有四对八方向在旧入口与共享内存入口均通过。
 

@@ -26,7 +26,7 @@ Cargo.lock package metadata including optional sources-jar and persistent. Bundl
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
 | hashlink | 0.10.0 | MIT OR Apache-2.0 |
-| hyper-lsp-core | 0.1.1 | MIT |
+| hyper-lsp-core | 0.1.2 | MIT |
 | icu_collections | 2.4.0 | Unicode-3.0 |
 | icu_locale_core | 2.4.0 | Unicode-3.0 |
 | icu_normalizer | 2.4.0 | Unicode-3.0 |
