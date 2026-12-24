@@ -357,6 +357,8 @@ impl Provider {
         } else if r["operation"] == "routes" {
             for (uri, f) in visible() {
                 for route in &f.routes {
+                    #[cfg(test)]
+                    crate::route_probe::VISITS.with(|n| n.set(n.get() + 1));
                     if cancel() {
                         return stop("cancelled");
                     }

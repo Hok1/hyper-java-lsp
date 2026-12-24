@@ -6,6 +6,7 @@ use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc, time::Ins
 
 thread_local! {static STAGES:RefCell<BTreeMap<&'static str,u64>>=RefCell::default();}
 pub(crate) struct Timer(&'static str, Instant);
+thread_local! {pub(crate) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 pub(crate) fn start(label: &'static str) -> Timer {
     Timer(label, Instant::now())
 }
@@ -240,7 +241,13 @@ fn selective_routes() {
         let mut r = r.clone();
         r.revision = h.revision();
         let c = Cancellation::default();
+        VISITS.set(0);
         let got = p.routes(&h, &r, &c).unwrap();
+        assert_eq!(
+            VISITS.get(),
+            expected.len(),
+            "each route should be visited once"
+        );
         for e in &mut expected {
             e["revision"] = json!(r.revision);
         }
