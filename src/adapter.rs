@@ -598,6 +598,13 @@ impl Provider {
                     continue;
                 }
                 if uri.contains("/src/test/")
+                    && !(matches!(
+                        r["operation"].as_str(),
+                        Some("definition" | "typeDefinition" | "hover")
+                    ) && self
+                        .modules
+                        .both_modeled(r["document"]["uri"].as_str().unwrap(), uri)
+                        && uri.contains("/src/test/java/"))
                     && !r["document"]["uri"]
                         .as_str()
                         .unwrap_or_default()
