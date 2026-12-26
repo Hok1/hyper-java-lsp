@@ -1451,4 +1451,67 @@ fn generic_interface_defaults() {
     for name in ["r.hidden", "r.utility"] {
         assert!(query(Action::Hover(at(name, 2))).items.is_empty());
     }
+    let old = query(Action::Hover(at("r.lookup", 2)));
+    rt.apply(&[Change::Edit{session:"S".into(),document:Document{uri:API.into(),version:2},text:"package api; public interface Repo extends Mid<Long>, Other {} interface Other { Long lookup(Long n); }".into()}]).unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    assert!(query(Action::Hover(at("r.lookup", 2))).items.is_empty());
+    rt.apply(&[Change::Edit{session:"S".into(),document:Document{uri:API.into(),version:3},text:"package api; public interface Repo extends Mid<Long> { default Long lookup(Long n){return n;} }".into()}]).unwrap();
+    let hover = query(Action::Hover(at("r.lookup", 2)));
+    assert!(
+        matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==API && source.document.version==3)
+    );
+}
+
+#[test]
+#[ignore = "authorized mall caller and repository with a synthetic parent interface"]
+fn mall_repository_missing_then_synthetic_parent() {
+    let root = std::path::Path::new(
+        "target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-portal/src/main/java/com/macro/mall/portal",
+    );
+    let caller =
+        std::fs::read_to_string(root.join("service/impl/MemberReadHistoryServiceImpl.java"))
+            .unwrap();
+    let repo =
+        std::fs::read_to_string(root.join("repository/MemberReadHistoryRepository.java")).unwrap();
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, &caller),
+        saved(API, &repo),
+        saved(
+            "file:///fixture/Fake.java",
+            "package fake; public interface MongoRepository<T,ID>{ void deleteAll(T item); }",
+        ),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = position(&caller, caller.find("deleteAll(deleteList)").unwrap() + 10).unwrap();
+    assert_eq!(at.line, 68);
+    let help = || {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::SignatureHelp(at),
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let missing = help();
+    assert_eq!(missing.status, Status::Partial);
+    assert!(missing.items.is_empty());
+    rt.apply(&[saved("file:///fixture/Synthetic.java","package org.springframework.data.mongodb.repository; public interface MongoRepository<T,ID>{ void deleteAll(java.lang.Iterable<T> items); }")]).unwrap();
+    let page = help();
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["deleteAll(java.lang.Iterable<com.macro.mall.portal.domain.MemberReadHistory>)"]),
+        "{:?}",
+        page.items
+    );
 }

@@ -29,8 +29,19 @@ fn signature(s: &Site) -> String {
 struct Ancestors {
     root_count: usize,
     unresolved: std::collections::BTreeSet<String>,
-    next: Option<String>,
+    next: Option<(&'static str, String)>,
     hidden: std::collections::HashSet<String>,
+}
+// Preserve the existing class chain when a superclass is declared.
+// Competing interfaces need most-specific resolution, never pick the first.
+fn parent_edge(target: &Unit, owner: &str) -> Option<(&'static str, String)> {
+    if let Some(base) = target.base.get(owner) {
+        return Some(("class", base.clone()));
+    }
+    let [only] = target.parents.get(owner)?.as_slice() else {
+        return None;
+    };
+    Some(("interface", only.clone()))
 }
 fn same_package(caller: &Unit, owner: &str) -> bool {
     let base = owner.split('<').next().unwrap();
@@ -42,10 +53,10 @@ impl Ancestors {
     fn observe(&mut self, owner: &str, target: &Unit, caller: &Unit) {
         for &(idx, public) in &target.top_level {
             let site = &target.sites[idx];
-            if site.kind == "class" && site.owner.as_ref() == owner {
+            if matches!(site.kind, "class" | "interface") && site.owner.as_ref() == owner {
                 self.root_count += 1;
                 if !target.syntax_gap && (public || same_package(caller, owner)) {
-                    self.next = target.base.get(owner).cloned();
+                    self.next = parent_edge(target, owner);
                 }
             }
         }
@@ -179,7 +190,7 @@ impl EditorProvider for JavaProvider {
                         }
                         let mut declaration = target.sites[index].clone();
                         declaration.owner = owner.into();
-                        let superclass = target.base.get(base).cloned();
+                        let edge = parent_edge(&target, base);
                         drop(target);
                         let doc = hyper_lsp_core::Document {
                             uri: path.into(),
@@ -189,7 +200,7 @@ impl EditorProvider for JavaProvider {
                             .declarations(h, &q.session_id, doc, c)
                             .map_err(status)?;
                         let Some(mut specialized) =
-                            file.specialized(owner, superclass.as_deref(), &mut chain.unresolved)
+                            file.specialized(owner, edge.as_ref(), &mut chain.unresolved)
                         else {
                             return Ok(Unit::default());
                         };
@@ -202,7 +213,7 @@ impl EditorProvider for JavaProvider {
                         shared.unit(h, &q.session_id, path, c).map_err(status)
                     }
                 };
-            // Follow only unambiguous class edges. Decode one parent at a time,
+            // Follow only unambiguous parent edges. Decode one parent at a time,
             // and stream matches into the caller's existing page or overload list.
             let inherited = |mut chain: Ancestors,
                              root: &str,
@@ -221,7 +232,7 @@ impl EditorProvider for JavaProvider {
                 }
                 let mut seen =
                     std::collections::HashSet::from([root.split('<').next().unwrap().to_owned()]);
-                while let Some(owner) = chain.next.take() {
+                while let Some((kind, owner)) = chain.next.take() {
                     let base = owner.split('<').next().unwrap();
                     if !seen.insert(base.to_owned()) {
                         break;
@@ -246,7 +257,7 @@ impl EditorProvider for JavaProvider {
                             }
                             if found.is_some()
                                 || target.syntax_gap
-                                || ty.kind != "class"
+                                || ty.kind != kind
                                 || (!public && !same_package(&unit, base))
                             {
                                 return Ok(());
@@ -255,7 +266,7 @@ impl EditorProvider for JavaProvider {
                                 uri: path.clone(),
                                 version: source.version,
                             });
-                            chain.next = target.base.get(base).cloned();
+                            chain.next = parent_edge(&target, base);
                         }
                     }
                     let Some(doc) = found else { break };
@@ -264,11 +275,11 @@ impl EditorProvider for JavaProvider {
                         .map_err(status)?;
                     let mut incomplete = std::collections::BTreeSet::new();
                     let Some(projected) =
-                        file.specialized(&owner, chain.next.as_deref(), &mut incomplete)
+                        file.specialized(&owner, chain.next.as_ref(), &mut incomplete)
                     else {
                         break;
                     };
-                    chain.next = projected.base.get(&owner).cloned();
+                    chain.next = parent_edge(&projected, &owner);
                     drop(file);
                     for (i, method) in projected.sites.iter().enumerate() {
                         if c.cancelled() {

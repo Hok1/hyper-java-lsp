@@ -438,7 +438,7 @@ impl File {
     pub(super) fn specialized(
         &self,
         receiver: &str,
-        parent: Option<&str>,
+        parent: Option<&(&str, String)>,
         unresolved: &mut BTreeSet<String>,
     ) -> Option<crate::Unit> {
         let (base, args) = applied(receiver)?;
@@ -474,9 +474,9 @@ impl File {
             )
         };
         let mut result = crate::Unit::default();
-        // Unit records unbound variables as '?'. Use the original superclass
+        // Unit records unbound variables as '?'. Use the original parent
         // expression for substitution, preserving its resolved nominal owner.
-        if let Some(parent) = parent {
+        if let Some((kind, parent)) = parent {
             let next = if parent.contains('?') {
                 self.parents
                     .iter()
@@ -495,7 +495,11 @@ impl File {
                 Some(parent.to_owned())
             };
             if let Some(next) = next {
-                result.base.insert(receiver.into(), next);
+                if *kind == "interface" {
+                    result.parents.insert(receiver.into(), vec![next]);
+                } else {
+                    result.base.insert(receiver.into(), next);
+                }
             }
         }
         for method in self.methods(owner) {
