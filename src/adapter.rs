@@ -187,6 +187,95 @@ impl Provider {
             false,
         )
     }
+    /// A trusted caller supplies the same immutable workspace grant and one
+    /// selected dependency URI. Never take this URI from a project or H1 field.
+    /// Only the host reads content. A single grant cannot prove classpath coverage.
+    pub fn query_with_dependency(
+        &self,
+        r: &Value,
+        host: &dyn hyper_lsp_core::HostServices,
+        uri: &str,
+        cancel: &hyper_lsp_core::Cancellation,
+        limit: usize,
+    ) -> hyper_lsp_core::Result<Value> {
+        use hyper_lsp_core::Error;
+        let guard = || {
+            if cancel.cancelled() {
+                Err(Error::Cancelled)
+            } else if host.revision() != self.revision {
+                Err(Error::Stale)
+            } else {
+                Ok(())
+            }
+        };
+        guard()?;
+        let continuation = r["cursor"].as_str().and_then(|v| v.strip_prefix("dep:"));
+        let mut request = r.clone();
+        if continuation.is_some() {
+            request["cursor"] = Value::Null;
+        }
+        let local = self.search(&request, &|| cancel.cancelled(), usize::MAX, None, false);
+        guard()?;
+        if r["operation"] != "definition"
+            || local["status"] != "partial"
+            || local["items"] != json!([])
+            || !request["cursor"].is_null()
+        {
+            return if continuation.is_some() {
+                Err(Error::Stale)
+            } else {
+                Ok(local)
+            };
+        }
+        if !uri.ends_with(".java") || self.contains(uri) {
+            return Err(Error::Invalid);
+        }
+        let text = host.read_dependency(uri)?;
+        guard()?;
+        if text.len() > limit.min(2 * 1024 * 1024) {
+            return Err(Error::BudgetExceeded);
+        }
+        let _lease = host.reserve(text.len())?;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (uri, &text).hash(&mut hash);
+        let tag = format!("{:x}:", hash.finish());
+        if let Some(cursor) = continuation {
+            request["cursor"] = json!(cursor.strip_prefix(&tag).ok_or(Error::Stale)?);
+        }
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|_| Error::Unavailable)?;
+        let unit = parse(&mut parser, &text);
+        guard()?;
+        let mut result = self.search(
+            &request,
+            &|| cancel.cancelled(),
+            usize::MAX,
+            Some((&uri.to_owned(), &unit)),
+            false,
+        );
+        guard()?;
+        if host.read_dependency(uri)? != text {
+            return Err(Error::Stale);
+        }
+        guard()?;
+        if result["status"] == "ok" || result["status"] == "partial" {
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("Only one authorized dependency source was searched");
+            if let Some(cursor) = result["nextCursor"].as_str() {
+                result["nextCursor"] = json!(format!("dep:{tag}{cursor}"));
+            }
+            if let Some(items) = result["items"].as_array_mut() {
+                for item in items {
+                    item["confidence"] = json!("inferred");
+                }
+            }
+        }
+        Ok(result)
+    }
     /// Search one host-authorized source entry for this definition request only.
     /// The host supplies the bytes and the trusted URI. No filesystem lookup occurs.
     #[cfg(feature = "sources-jar")]
