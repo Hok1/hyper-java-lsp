@@ -536,17 +536,16 @@ fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 // Traverse instantiated nominal edges. Never erase arguments to prove covariance.
-fn subtype(actual: &str, expected: &str, types: &Types) -> bool {
+fn subtype(actual: &str, expected: &str, types: &Types, c: &Cancellation) -> bool {
     if actual == expected {
         return true;
     }
     let mut todo = vec![actual.to_owned()];
-    let mut seen = BTreeSet::new();
+    // Java forbids inheriting two instantiations of one generic supertype.
+    // Visit each nominal owner once, including malformed expanding cycles.
+    let mut seen = BTreeSet::from([actual.split('<').next().unwrap_or(actual).to_owned()]);
     while let Some(name) = todo.pop() {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        if seen.len() > 64 {
+        if c.cancelled() {
             return false;
         }
         if expected == "java.lang.Number"
@@ -594,13 +593,12 @@ fn subtype(actual: &str, expected: &str, types: &Types) -> bool {
             {
                 continue;
             }
-            if resolved == expected {
-                return true;
+            if seen.insert(target.to_owned()) {
+                if resolved == expected {
+                    return true;
+                }
+                todo.push(resolved);
             }
-            if todo.len() >= 64 {
-                return false;
-            }
-            todo.push(resolved);
         }
     }
     false
@@ -730,7 +728,7 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                         env.get(var).is_some_and(|actual| {
                             bound.split('&').all(|b| {
                                 canonical(api, b.trim(), &env, &types)
-                                    .is_some_and(|expected| subtype(actual, &expected, &types))
+                                    .is_some_and(|expected| subtype(actual, &expected, &types, c))
                             })
                         })
                     })
@@ -760,7 +758,7 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                         let Some(required) = method_key(api, n, &env, &types) else {
                             continue;
                         };
-                        if key.0 != required.0 || !subtype(&key.1, &required.1, &types) {
+                        if key.0 != required.0 || !subtype(&key.1, &required.1, &types, c) {
                             continue;
                         }
                         emit(f, m, api, n, Override);

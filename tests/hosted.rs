@@ -541,3 +541,20 @@ fn dense_tail() {
     assert_eq!(count, 2051);
     assert_eq!(facts.parses(), 1);
 }
+
+#[test]
+fn deep_return() {
+    let mut text = String::from("class T0 {} ");
+    for i in 1..=80 {
+        text.push_str(&format!("class T{i} extends T{} {{}} ", i - 1));
+    }
+    text.push_str("interface Factory { T0 make(); } class Good implements Factory { public T80 make(){return null;} } class Wrong implements Factory { public String make(){return null;} }");
+    let edges = overrides(&text);
+    assert_eq!(edges.len(), 1);
+    assert!(edges[0].0.contains("class:Good/"));
+}
+
+#[test]
+fn expanding_cycle_cannot_prove_return_type() {
+    assert!(overrides("import java.util.List; class Loop<T> extends Loop<List<T>> {} interface Api { Loop<List<Long>> make(); } class Bad implements Api {public Loop<Long> make(){return null;}}").is_empty());
+}
