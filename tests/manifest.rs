@@ -219,3 +219,159 @@ fn ruoyi_manifest_navigation() {
         assert!(r.cursor.is_none());
     }
 }
+
+#[test]
+#[ignore = "requires authorized local RuoYi source"]
+fn ruoyi_batches() {
+    use std::{
+        collections::BTreeMap,
+        path::{Path, PathBuf},
+    };
+    #[derive(Default)]
+    struct Inventory(BTreeMap<String, PathBuf>);
+    impl Inventory {
+        fn add(&mut self, root: &Path, dir: &Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let ty = entry.file_type().unwrap();
+                if ty.is_dir() {
+                    self.add(root, &path)
+                } else if ty.is_file() && path.extension().is_some_and(|e| e == "java") {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/");
+                    self.0.insert(format!("file:///fixture/{rel}"), path);
+                }
+            }
+        }
+    }
+    impl WorkspaceFiles for Inventory {
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for uri in self.0.keys() {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                f(uri)?;
+            }
+            Ok(())
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            Ok(
+                std::fs::read_to_string(self.0.get(uri).ok_or(Error::Denied)?)
+                    .unwrap()
+                    .into(),
+            )
+        }
+    }
+    let root = Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let mut files = Inventory::default();
+    for module in [
+        "admin",
+        "common",
+        "framework",
+        "generator",
+        "quartz",
+        "system",
+    ] {
+        files.add(root, &root.join(format!("ruoyi-{module}/src/main/java")));
+    }
+    assert_eq!(files.0.len(), 266);
+    let files = Arc::new(files);
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(64_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    let c = Cancellation::default();
+    let paths = files.0.keys().map(String::as_str).collect::<Vec<_>>();
+    for batch in paths.chunks(32) {
+        let changes = batch
+            .iter()
+            .map(|&uri| Change::Saved {
+                uri: uri.into(),
+                text: files.read(uri).unwrap(),
+            })
+            .collect::<Vec<_>>();
+        rt.apply(&changes).unwrap();
+        drop(changes);
+        rt.release_saved(&session, session.revision(), batch, &c)
+            .unwrap();
+    }
+    assert!(session.handle().list().is_empty());
+    let p = java.provider_with_files(session.clone(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let api = paths
+        .iter()
+        .find(|s| s.ends_with("/ISysUserService.java"))
+        .unwrap();
+    for (op, expected) in [
+        (
+            "implementation",
+            vec![(
+                "file:///fixture/ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java",
+                126,
+                19,
+            )],
+        ),
+        (
+            "references",
+            vec![
+                (
+                    "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysProfileController.java",
+                    98,
+                    35,
+                ),
+                (
+                    "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+                    107,
+                    42,
+                ),
+                (
+                    "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+                    225,
+                    35,
+                ),
+            ],
+        ),
+    ] {
+        let mut r = request(&h, op, 51, 19);
+        r.document.as_mut().unwrap().uri = api.to_string();
+        let start = std::time::Instant::now();
+        let mut found = Vec::new();
+        loop {
+            let page = collect(&p, &h, &r, &c);
+            assert_eq!(page.items.len(), 1, "{page:?}");
+            let item = &page.items[0];
+            assert_eq!(item.confidence, Confidence::Exact, "{page:?}");
+            assert_eq!(page.status, Status::Ok, "{page:?}");
+            if page.next_cursor.is_none() {
+                assert!(page.complete);
+            }
+            found.push((
+                item.uri.clone(),
+                item.range.start.line,
+                item.range.start.character,
+            ));
+            r.cursor = page.next_cursor;
+            if r.cursor.is_none() {
+                break;
+            }
+            assert!(found.len() < expected.len());
+        }
+        eprintln!(
+            "{op} {:?}, cumulative parses {}",
+            start.elapsed(),
+            java.parses()
+        );
+        assert_eq!(
+            found,
+            expected
+                .into_iter()
+                .map(|(u, l, c)| (u.to_string(), l, c))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(session.handle().list().is_empty());
+}
