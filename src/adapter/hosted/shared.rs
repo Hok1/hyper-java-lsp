@@ -8,33 +8,33 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-// Stop encoding before exceeding the output allowance, including hostile long names.
-struct Sink<'a> {
-    bytes: &'a mut Vec<u8>,
-    limit: usize,
-    cancel: &'a Cancellation,
-}
-impl std::io::Write for Sink<'_> {
+// Compute the v9 offsets without allocating a second serialized payload.
+struct Count<'a>(usize, &'a Cancellation);
+impl std::io::Write for Count<'_> {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        if self.cancel.cancelled() || b.len() > self.limit.saturating_sub(self.bytes.len()) {
+        if self.1.cancelled() {
             return Err(std::io::ErrorKind::Other.into());
         }
-        self.bytes.extend_from_slice(b);
+        self.0 = self
+            .0
+            .checked_add(b.len())
+            .ok_or(std::io::ErrorKind::Other)?;
         Ok(b.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }
-impl Sink<'_> {
-    fn encode(&mut self, data: &impl serde::Serialize) -> Result<()> {
+impl Count<'_> {
+    fn through(&mut self, data: &impl serde::Serialize) -> Result<u32> {
         serde_json::to_writer(&mut *self, data).map_err(|_| {
-            if self.cancel.cancelled() {
+            if self.1.cancelled() {
                 Error::Cancelled
             } else {
                 Error::BudgetExceeded
             }
-        })
+        })?;
+        u32::try_from(self.0).map_err(|_| Error::BudgetExceeded)
     }
 }
 
@@ -60,7 +60,7 @@ impl JavaFacts {
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
-        rt.install(analysis.clone(), working_bytes, move |uri, text, c| {
+        rt.install_elastic(analysis.clone(), move |uri, text, c, out| {
             if !uri.ends_with(".java") {
                 return Err(Error::Invalid);
             }
@@ -70,6 +70,7 @@ impl JavaFacts {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
+            let _work = out.scratch(working_bytes)?;
             let mut parser = tree_sitter::Parser::new();
             parser
                 .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -108,23 +109,20 @@ impl JavaFacts {
             // Separate sections so a structure query never needs to materialize a Unit.
             #[cfg(test)]
             let _timer = crate::route_probe::start("encode");
-            let mut bytes = vec![0; 8];
-            let mut sink = Sink {
-                bytes: &mut bytes,
-                limit: working_bytes / 2,
-                cancel: c,
-            };
-            // Keep the route projection in the same fact, exactly once.
-            sink.encode(&std::mem::take(&mut unit.routes))?;
-            let routes_end = u32::try_from(sink.bytes.len()).map_err(|_| Error::BudgetExceeded)?;
-            sink.bytes[4..8].copy_from_slice(&routes_end.to_le_bytes());
-            sink.encode(&unit)?;
+            let routes = std::mem::take(&mut unit.routes);
+            let mut count = Count(8, c);
+            let routes_end = count.through(&routes)?;
+            let boundary = count.through(&unit)?;
+            let size = count.through(&file)?;
+            out.reserve_output(size as usize)?;
+            out.append(&boundary.to_le_bytes())?;
+            out.append(&routes_end.to_le_bytes())?;
+            // Core checks the writer's sticky error before the closure result.
+            // A failed append therefore preserves Cancelled or BudgetExceeded.
+            serde_json::to_writer(&mut *out, &routes).map_err(|_| Error::Invalid)?;
+            serde_json::to_writer(&mut *out, &unit).map_err(|_| Error::Invalid)?;
             drop(unit);
-            let boundary = u32::try_from(sink.bytes.len()).map_err(|_| Error::BudgetExceeded)?;
-            sink.bytes[..4].copy_from_slice(&boundary.to_le_bytes());
-            sink.encode(&file)?;
-            bytes.shrink_to_fit();
-            Ok(bytes)
+            serde_json::to_writer(out, &file).map_err(|_| Error::Invalid)
         })?;
         Ok(Self {
             analysis,

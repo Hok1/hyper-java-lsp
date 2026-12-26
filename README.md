@@ -83,7 +83,7 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 
 ### Java editor.v1 首批源代码能力
 
-锁定 Core 0c2e919038b9dbe7b289537f44462633cb418255。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
+锁定 Core ff1690cae0e8c672ab0d1d1867af7501a6a444ce。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
 
 支持显式源码成员补全、调用参数签名及嵌套、多行实参位置、唯一声明悬停、逐参数互不兼容的常见 Java 最终引用类型诊断和用户选择的字符串转换建议。仅对简单标识符提供转换，null 会转为字符串 "null"。Java 不直接写文件。未完成的成员访问使用临时语法探测。宿主尚未提供完整清单时，当前可见源文件不能代表项目完整覆盖。此阶段返回 Partial，不应将空列表解释为零问题。对可见源码中的顶层类型提供补全和同文档导入，名称冲突时使用全限定名。对具有唯一可见直接父类的自身调用，支持 public 和 protected 方法的悬停及签名提示。子类同名声明优先，未证明的继承重载不作诊断。Java 私有提取版本 9 会重建旧事实。外部依赖、继承重载、复杂表达式仍需后续覆盖。
 
@@ -106,3 +106,9 @@ Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_wit
 当前 Core 会话未提供上述外部清单及带版本的依赖读取。旧版可选 `sources-jar` 仅处理调用方显式提供的单次归档内容。合成测试使用工作区内的模块和 Java 声明，不代表已安装 JDK 或已接通外部仓库。语言库不扫描全局缓存、不执行 Maven。
 
 可用独立库入口 `Provider::query_with_dependency(request, host, uri, cancel, limit)` 对宿主已选定的单个 UTF-8 源码条目查询定义。仅本地定义为空且不完整时调用 `HostServices::read_dependency`，结果保留 Partial。宿主必须绑定同一工作区、会话和授权域，提供可信 URI，不能从请求或项目拼装路径。仅 revision 相同无法证明授权域一致。续页会重新检查授权和内容，宿主在打开目标前仍须重新校验。单条目最多 2 MiB，租约只计输入正文，解析临时内存另计。此入口不更改 editor.v1，也不代表 Desktop 已安装外部依赖。
+
+### 大型 Java 事实
+
+`JavaFacts::install` 使用 Core 的 `install_elastic`。宿主指定的 `working_bytes` 是分析临时租约，仍需为所有活跃批次的编码结果留出独立预算。Java 先计数再按原版本 9 偏移直接写入共享输出，避免保留第二份完整字节数组。重开使用原有摘要、版本和权限校验。持久化仍需单个连续缓冲区及足够磁盘额度。宿主若批量租约不足，应释放已持有的结果并缩小批次重试，不能漏掉文件。
+
+Windows 定向验证可运行 `cargo test --locked --offline -j1 --all-features --test manifest dense_durable_structure -- --nocapture`。测试覆盖 3,001 个声明、每页 200 项、冷写、正常重开、尾部修改和撤权。显式租约不包含 Tree-sitter 内部堆、SQLite 及进程开销。工作区未绑定清单时旧路径仍按源码大小估算驻留费用。

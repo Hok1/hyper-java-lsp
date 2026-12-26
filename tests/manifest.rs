@@ -627,3 +627,90 @@ fn format_from_manifest_only_reads_authorized_ancestors() {
     );
     assert!(s.handle().list().is_empty());
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn dense_durable_structure() {
+    let disk = Disk::new();
+    let c = Cancellation::default();
+    let mut src = String::from("interface Api {");
+    for i in 0..3000 {
+        src.push_str(&format!("void method{i}(String name);\n"));
+    }
+    src.push('}');
+    for phase in ["cold", "restart", "edit"] {
+        let budget = Arc::new(Budget::new(64_000_000));
+        let rt = Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 64_000_000)
+            .unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let session = rt.session("S").unwrap();
+        if phase == "edit" {
+            src = src.replace("method2999", "changed");
+        }
+        rt.apply(&[Change::Saved {
+            uri: API.into(),
+            text: src.as_str().into(),
+        }])
+        .unwrap();
+        let now = std::time::Instant::now();
+        let batch = session
+            .facts_batch(&[session.view(java.analysis(), API).unwrap()], &c)
+            .unwrap();
+        let len = batch[0].as_slice().len();
+        println!(
+            "java-dense {phase} bytes={len} parses={} hits={} peak={} elapsed_us={}",
+            java.parses(),
+            rt.cache_stats().unwrap().hits,
+            budget.peak(),
+            now.elapsed().as_micros()
+        );
+        assert!(len > 500_000);
+        assert_eq!(
+            rt.cache_stats().unwrap().hits,
+            if phase == "restart" { 1 } else { 0 }
+        );
+        drop(batch);
+        assert_eq!(java.parses(), usize::from(phase != "restart"));
+        let provider = java.provider(session.clone());
+        let h = provider
+            .attach("W", serde_json::Value::Null, 4_000_000)
+            .unwrap();
+        let epoch = || h.revision();
+        let v = Hosted::new(&h, "S", &epoch, Some(&provider));
+        let mut q = v.query(
+            "start",
+            Document {
+                uri: API.into(),
+                version: 1,
+            },
+            None,
+            200,
+        );
+        let mut names = Vec::new();
+        loop {
+            let page = v.structure(&q, &c);
+            let next = page.next_query("more");
+            names.extend(page.items.into_iter().map(|row| row.name));
+            let Some(next) = next else { break };
+            q = next;
+        }
+        assert_eq!(names.len(), 3001);
+        assert_eq!(names[0], "Api");
+        for (i, name) in names[1..3000].iter().enumerate() {
+            assert_eq!(name, &format!("method{i}"));
+        }
+        assert_eq!(
+            names[3000],
+            if phase == "edit" {
+                "changed"
+            } else {
+                "method2999"
+            }
+        );
+        assert_eq!(java.parses(), usize::from(phase != "restart"));
+        if phase == "edit" {
+            rt.revoke();
+            assert!(session.view(java.analysis(), API).is_err());
+        }
+    }
+}

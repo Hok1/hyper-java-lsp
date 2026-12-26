@@ -13,6 +13,20 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       - run: cargo test --workspace --locked --offline
       - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
+      - shell: pwsh
+        run: |
+          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
+          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
+          $peak = 0
+          while (!$p.HasExited) {
+            $p.Refresh()
+            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
+            Start-Sleep -Milliseconds 10
+          }
+          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
+          exit $p.ExitCode
       - run: cargo test --workspace --all-features --locked --offline
       - run: cargo build --release --locked --offline --lib --bins --examples
       - shell: bash
