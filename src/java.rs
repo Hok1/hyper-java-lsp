@@ -175,6 +175,16 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                         "record_declaration" => "record",
                         _ => "class",
                     };
+                    if n.parent().is_some_and(|p| p.kind() == "program") {
+                        let public = n
+                            .named_child(0)
+                            .filter(|m| m.kind() == "modifiers")
+                            .is_some_and(|m| {
+                                (0..m.child_count())
+                                    .any(|i| m.child(i).is_some_and(|t| t.kind() == "public"))
+                            });
+                        unit.top_level.push((unit.sites.len(), public));
+                    }
                     unit.sites.push(Site {
                         kind,
                         name: short.into(),

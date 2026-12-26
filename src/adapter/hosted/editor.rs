@@ -119,6 +119,53 @@ impl EditorProvider for JavaProvider {
                     start: hyper_lsp_core::position(&snap.text, left.len()).map_err(status)?,
                     end: hyper_lsp_core::position(&snap.text, end).map_err(status)?,
                 };
+                if !prefix.is_empty()
+                    && unit.uses.values().flatten().any(|v| {
+                        v.line == range.start.line
+                            && v.col == range.start.character
+                            && v.end == range.end.character
+                    })
+                {
+                    let mut parser = tree_sitter::Parser::new();
+                    parser
+                        .set_language(&tree_sitter_java::LANGUAGE.into())
+                        .map_err(|_| Status::Error)?;
+                    let imports = ImportContext::read(&mut parser, &snap.text)?;
+                    for path in paths
+                        .iter()
+                        .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
+                    {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        let source = h.read(&q.session_id, path).map_err(status)?;
+                        if !source.text.contains(prefix) {
+                            continue;
+                        }
+                        let target = shared.unit(path, c).map_err(status)?;
+                        for &(index, public) in &target.top_level {
+                            let ty = target.sites.get(index).ok_or(Status::Error)?;
+                            if !ty.name.starts_with(prefix) {
+                                continue;
+                            }
+                            let Some(item) =
+                                imports.suggest(ty, public, range, &snap.text[left.len()..end])?
+                            else {
+                                continue;
+                            };
+                            if skip > 0 {
+                                skip -= 1;
+                                continue;
+                            }
+                            if out.items.len() == q.limit {
+                                out.next_cursor = Some((start + q.limit).to_string());
+                                return Ok(out);
+                            }
+                            out.items.push(item);
+                        }
+                    }
+                    return Ok(out);
+                }
                 let owner = unit
                     .sites
                     .iter()
@@ -405,4 +452,142 @@ fn final_scalar(name: &str) -> bool {
             | "Character"
             | "Boolean"
     )
+}
+
+struct ImportContext {
+    package: String,
+    existing: Vec<String>,
+    reserved: std::collections::BTreeSet<String>,
+    insertion: Position,
+    newline: &'static str,
+    leading: bool,
+}
+impl ImportContext {
+    fn read(parser: &mut tree_sitter::Parser, text: &str) -> Outcome<Self> {
+        let tree = parser.parse(text, None).ok_or(Status::Error)?;
+        let mut package = String::new();
+        let mut existing = Vec::new();
+        let mut insert = 0;
+        for node in crate::children(tree.root_node()) {
+            let raw = &text[node.byte_range()];
+            match node.kind() {
+                "package_declaration" => {
+                    package = raw
+                        .trim_start_matches("package")
+                        .trim_end_matches(';')
+                        .trim()
+                        .to_owned();
+                    insert = node.end_byte();
+                }
+                "import_declaration" => {
+                    existing.push(
+                        raw.trim_start_matches("import")
+                            .trim_end_matches(';')
+                            .trim()
+                            .to_owned(),
+                    );
+                    insert = node.end_byte();
+                }
+                "line_comment" | "block_comment" => {}
+                _ => break,
+            }
+        }
+        let mut reserved = std::collections::BTreeSet::new();
+        let mut cursor = tree.walk();
+        loop {
+            let n = cursor.node();
+            let id = match n.kind() {
+                "class_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "annotation_type_declaration" => crate::field(n, "name"),
+                "type_parameter" => crate::children(n)
+                    .into_iter()
+                    .find(|n| n.kind() == "type_identifier"),
+                _ => None,
+            };
+            if let Some(id) = id {
+                reserved.insert(text[id.byte_range()].to_owned());
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break;
+                }
+            }
+            if cursor.node() == tree.root_node() {
+                break;
+            }
+        }
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let tail = &text[insert..];
+        let rest = tail.trim_start_matches([' ', '\t']);
+        if insert > 0
+            && (rest.starts_with("//") || rest.starts_with('\n') || rest.starts_with("\r\n"))
+        {
+            insert += tail.find('\n').map_or(tail.len(), |i| i + 1);
+        }
+        Ok(Self {
+            package,
+            existing,
+            reserved,
+            insertion: hyper_lsp_core::position(text, insert).map_err(status)?,
+            newline,
+            leading: insert > 0 && !text[..insert].ends_with('\n'),
+        })
+    }
+    fn suggest(
+        &self,
+        ty: &Site,
+        public: bool,
+        range: Range,
+        expected: &str,
+    ) -> Outcome<Option<Entry>> {
+        let full = ty.owner.as_ref();
+        let package = full.rsplit_once('.').map_or("", |(p, _)| p);
+        let local = package == self.package;
+        let mut imports = vec![];
+        let mut insert = ty.name.clone();
+        if !local && (package.is_empty() || !public) {
+            return Ok(None);
+        }
+        let conflict = self.reserved.contains(&ty.name)
+            || self
+                .existing
+                .iter()
+                .any(|s| s != full && s.rsplit('.').next() == Some(ty.name.as_str()));
+        if conflict || (!local && range.start <= self.insertion) {
+            if package.is_empty() {
+                return Ok(None);
+            }
+            insert = full.into();
+        } else if !local && package != "java.lang" && !self.existing.iter().any(|s| s == full) {
+            let prefix = if self.leading { self.newline } else { "" };
+            imports.push(Edit {
+                range: Range {
+                    start: self.insertion,
+                    end: self.insertion,
+                },
+                expected: String::new(),
+                insert: format!("{prefix}import {full};{}", self.newline),
+            });
+        }
+        Ok(Some(Entry::Completion {
+            id: format!("type:{full}"),
+            label: ty.name.clone(),
+            qualified_name: full.into(),
+            kind: ty.kind.into(),
+            type_name: Some(full.into()),
+            sort_key: full.into(),
+            replace: Edit {
+                range,
+                expected: expected.into(),
+                insert,
+            },
+            imports,
+        }))
+    }
 }
