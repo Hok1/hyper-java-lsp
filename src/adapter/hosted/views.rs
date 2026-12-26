@@ -109,10 +109,6 @@ pub(super) fn from_tree(
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
-        if f.rows.len() >= 2048 {
-            f.gap = true;
-            break;
-        }
         let kind = match n.kind() {
             "package_declaration" => {
                 f.pkg = src
