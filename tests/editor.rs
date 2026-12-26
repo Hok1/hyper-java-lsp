@@ -314,3 +314,117 @@ fn inherited_overload_and_shadowed_fields_do_not_mislead() {
     });
     assert!(matches!(&page.items[..],[Entry::Completion{label,..}] if label=="rush()"));
 }
+
+#[test]
+fn source_type_completion_adds_only_the_selected_import() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let src = "package demo;\r\nimport java.util.Map; // keep\r\nclass Caller { Arr names; }\r\n";
+    rt.apply(&[
+        saved(USE, src),
+        saved(
+            "file:///fixture/a/ArrayList.java",
+            "package a; public class ArrayList {}",
+        ),
+        saved(
+            "file:///fixture/b/ArrayList.java",
+            "package b; public class ArrayList {}",
+        ),
+        saved(
+            "file:///fixture/c/ArrayList.java",
+            "package c; /* public */ class ArrayList {}",
+        ),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let ticket = e.query(
+        "types",
+        Some(Document {
+            uri: USE.into(),
+            version: 1,
+        }),
+        Action::Completion {
+            position: position(src, src.find(" names").unwrap()).unwrap(),
+            trigger: None,
+        },
+        1,
+    );
+    let a = e.run(ticket, &c);
+    assert_eq!(a.items.len(), 1);
+    let b = e.run(a.next.unwrap(), &c);
+    assert!(b.next.is_none());
+    for (page, package) in [(a.items, "a"), (b.items, "b")] {
+        let [
+            Entry::Completion {
+                qualified_name,
+                replace,
+                imports,
+                ..
+            },
+        ] = &page[..]
+        else {
+            panic!()
+        };
+        assert_eq!(qualified_name, &format!("{package}.ArrayList"));
+        let edits = [replace.clone(), imports[0].clone()];
+        assert_eq!(
+            apply_edits(src, &edits).unwrap(),
+            format!(
+                "package demo;\r\nimport java.util.Map; // keep\r\nimport {package}.ArrayList;\r\nclass Caller {{ ArrayList names; }}\r\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn import_collision_preserves_selected_owner() {
+    for (src, package) in [
+        (
+            "package demo; import b.ArrayList; class Caller { Arr x; }",
+            "demo",
+        ),
+        (
+            "package demo; class ArrayList {} class Caller { Arr x; }",
+            "a",
+        ),
+        ("package demo; class Caller<ArrayList> { Arr x; }", "a"),
+        (
+            "package demo; class Caller { class ArrayList{} Arr x; }",
+            "a",
+        ),
+    ] {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+        let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+        rt.apply(&[
+            saved(USE, src),
+            saved(
+                API,
+                &format!("package {package}; public class ArrayList {{}}"),
+            ),
+        ])
+        .unwrap();
+        let p = facts.provider(rt.session("S").unwrap());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let epoch = || h.revision();
+        let e = Editor::new(&h, "S", &epoch, Some(&p));
+        let t = e.query(
+            "types",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: position(src, src.find(" x;").unwrap()).unwrap(),
+                trigger: None,
+            },
+            20,
+        );
+        let result = e.run(t, &Cancellation::default());
+        let name = format!("{package}.ArrayList");
+        assert!(result.items.iter().any(|i|matches!(i,Entry::Completion{qualified_name,replace,imports,..} if *qualified_name==name&&replace.insert==name&&imports.is_empty())),"{src}");
+    }
+}

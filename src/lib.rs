@@ -38,6 +38,7 @@ struct ChainStep {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Unit {
+    top_level: Vec<(usize, bool)>,
     syntax_gap: bool,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
     uses: std::collections::BTreeMap<String, Vec<Span>>,
