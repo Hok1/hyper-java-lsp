@@ -437,10 +437,7 @@ impl File {
     // back into the shared declaration or source facts.
     pub(super) fn specialized(&self, receiver: &str) -> Option<crate::Unit> {
         let (base, args) = applied(receiver)?;
-        if self.unreliable
-            || args.is_empty()
-            || args.iter().any(|a| a.contains('?') || a.is_empty())
-        {
+        if self.unreliable || args.iter().any(|a| a.contains('?') || a.is_empty()) {
             return None;
         }
         let (i, owner) = self.rows.iter().enumerate().find(|(_, row)| {
@@ -448,7 +445,7 @@ impl File {
                 && matches!(row.kind.as_str(), "class" | "interface")
                 && self.qualify(&row.name).trim_start_matches('.') == base
         })?;
-        let vars = self.vars.get(&i)?;
+        let vars = self.vars.get(&i).map_or(&[][..], Vec::as_slice);
         if vars.len() != args.len() || self.bounds.contains_key(&i) {
             return None;
         }

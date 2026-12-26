@@ -1274,3 +1274,52 @@ fn inherited_receiver_members() {
     assert!(query(Action::Hover(at(1))).items.is_empty());
     assert!(query(Action::Diagnostics(Scope::File)).items.is_empty());
 }
+
+#[test]
+#[ignore = "requires authorized RuoYi snapshot"]
+fn ruoyi_inherited_receiver_signature() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let caller =
+        read("ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java");
+    let user = read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java");
+    let base = read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/BaseEntity.java");
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, &caller),
+        saved(API, &user),
+        saved("file:///fixture/BaseEntity.java", &base),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let mut lines = Vec::new();
+    for name in ["setCreateBy", "setUpdateBy"] {
+        for (offset, _) in caller.match_indices(&format!("user.{name}(")) {
+            let pos = position(&caller, offset + 6 + name.len()).unwrap();
+            lines.push(pos.line);
+            let page = editor.run(
+                editor.query(
+                    "signature",
+                    Some(Document {
+                        uri: USE.into(),
+                        version: 1,
+                    }),
+                    Action::SignatureHelp(pos),
+                    20,
+                ),
+                &Cancellation::default(),
+            );
+            assert!(
+                matches!(&page.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&[format!("{name}(String)")]),
+                "{:?}",
+                page.items
+            );
+        }
+    }
+    assert_eq!(lines, vec![140, 169, 199, 213]);
+}
