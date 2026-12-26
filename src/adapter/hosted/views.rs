@@ -435,7 +435,12 @@ impl File {
 
     // Build a query-local method projection, never write instantiated types
     // back into the shared declaration or source facts.
-    pub(super) fn specialized(&self, receiver: &str) -> Option<crate::Unit> {
+    pub(super) fn specialized(
+        &self,
+        receiver: &str,
+        parent: Option<&str>,
+        unresolved: &mut BTreeSet<String>,
+    ) -> Option<crate::Unit> {
         let (base, args) = applied(receiver)?;
         if self.unreliable || args.iter().any(|a| a.contains('?') || a.is_empty()) {
             return None;
@@ -469,12 +474,37 @@ impl File {
             )
         };
         let mut result = crate::Unit::default();
+        // Unit records unbound variables as '?'. Use the original superclass
+        // expression for substitution, preserving its resolved nominal owner.
+        if let Some(parent) = parent {
+            let next = if parent.contains('?') {
+                self.parents
+                    .iter()
+                    .find(|(idx, _)| *idx == i)
+                    .and_then(|(_, raw)| {
+                        let (_, inner) = applied(raw)?;
+                        let args = inner
+                            .iter()
+                            .map(|ty| resolve(ty))
+                            .collect::<Option<Vec<_>>>()?;
+                        let name = parent.split('<').next()?;
+                        let applied = format!("{name}<{}>", args.join(","));
+                        (!args.is_empty() && applied.len() <= 4096).then_some(applied)
+                    })
+            } else {
+                Some(parent.to_owned())
+            };
+            if let Some(next) = next {
+                result.base.insert(receiver.into(), next);
+            }
+        }
         for method in self.methods(owner) {
             let Some(params) = method.parameter_types.as_ref().and_then(|ps| {
                 ps.iter()
                     .map(|p| resolve(p.as_deref()?))
                     .collect::<Option<Vec<_>>>()
             }) else {
+                unresolved.insert(method.name.clone());
                 continue;
             };
             if let Some(ty) = method.return_type.as_deref().and_then(resolve) {

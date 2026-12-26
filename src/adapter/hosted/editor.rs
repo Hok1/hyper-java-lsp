@@ -28,6 +28,7 @@ fn signature(s: &Site) -> String {
 #[derive(Default)]
 struct Ancestors {
     root_count: usize,
+    unresolved: std::collections::BTreeSet<String>,
     next: Option<String>,
     hidden: std::collections::HashSet<String>,
 }
@@ -156,46 +157,50 @@ impl EditorProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let unit = shared.unit(h, &q.session_id, uri, c).map_err(status)?;
-            let members = |owner: &str, path: &str, version: i64| -> Outcome<Unit> {
-                if let Some((base, _)) = owner.split_once('<') {
-                    let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
-                    let Some(&(index, public)) = target
-                        .top_level
-                        .iter()
-                        .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
-                    else {
-                        return Ok(Unit::default());
-                    };
-                    if !public
-                        && !unit.top_level.iter().any(|(i, _)| {
-                            unit.sites[*i].owner.rsplit_once('.').map(|x| x.0)
-                                == base.rsplit_once('.').map(|x| x.0)
-                        })
-                    {
-                        return Ok(Unit::default());
+            let members =
+                |owner: &str, path: &str, version: i64, chain: &mut Ancestors| -> Outcome<Unit> {
+                    if let Some((base, _)) = owner.split_once('<') {
+                        let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                        let Some(&(index, public)) = target
+                            .top_level
+                            .iter()
+                            .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
+                        else {
+                            return Ok(Unit::default());
+                        };
+                        if !public
+                            && !unit.top_level.iter().any(|(i, _)| {
+                                unit.sites[*i].owner.rsplit_once('.').map(|x| x.0)
+                                    == base.rsplit_once('.').map(|x| x.0)
+                            })
+                        {
+                            return Ok(Unit::default());
+                        }
+                        let mut declaration = target.sites[index].clone();
+                        declaration.owner = owner.into();
+                        let superclass = target.base.get(base).cloned();
+                        drop(target);
+                        let doc = hyper_lsp_core::Document {
+                            uri: path.into(),
+                            version,
+                        };
+                        let file = shared
+                            .declarations(h, &q.session_id, doc, c)
+                            .map_err(status)?;
+                        let Some(mut specialized) =
+                            file.specialized(owner, superclass.as_deref(), &mut chain.unresolved)
+                        else {
+                            return Ok(Unit::default());
+                        };
+                        specialized
+                            .top_level
+                            .push((specialized.sites.len(), public));
+                        specialized.sites.push(declaration);
+                        Ok(specialized)
+                    } else {
+                        shared.unit(h, &q.session_id, path, c).map_err(status)
                     }
-                    let mut declaration = target.sites[index].clone();
-                    declaration.owner = owner.into();
-                    drop(target);
-                    let doc = hyper_lsp_core::Document {
-                        uri: path.into(),
-                        version,
-                    };
-                    let file = shared
-                        .declarations(h, &q.session_id, doc, c)
-                        .map_err(status)?;
-                    let Some(mut specialized) = file.specialized(owner) else {
-                        return Ok(Unit::default());
-                    };
-                    specialized
-                        .top_level
-                        .push((specialized.sites.len(), public));
-                    specialized.sites.push(declaration);
-                    Ok(specialized)
-                } else {
-                    shared.unit(h, &q.session_id, path, c).map_err(status)
-                }
-            };
+                };
             // Follow only unambiguous class edges. Decode one parent at a time,
             // and stream matches into the caller's existing page or overload list.
             let inherited = |mut chain: Ancestors,
@@ -203,7 +208,14 @@ impl EditorProvider for JavaProvider {
                              prefix: &str,
                              emit: &mut VisitMember<'_>|
              -> Outcome<()> {
-                if chain.root_count != 1 {
+                // The syntax extractor associates anonymous bodies with their
+                // lexical owner. Never infer a parent for unproven self calls.
+                if chain.root_count != 1
+                    || unit
+                        .top_level
+                        .iter()
+                        .any(|(i, _)| unit.sites[*i].owner.as_ref() == root)
+                {
                     return Ok(());
                 }
                 let mut seen =
@@ -253,15 +265,20 @@ impl EditorProvider for JavaProvider {
                     let file = shared
                         .declarations(h, &q.session_id, doc.clone(), c)
                         .map_err(status)?;
-                    let Some(projected) = file.specialized(&owner) else {
+                    let mut incomplete = std::collections::BTreeSet::new();
+                    let Some(projected) =
+                        file.specialized(&owner, chain.next.as_deref(), &mut incomplete)
+                    else {
                         break;
                     };
+                    chain.next = projected.base.get(&owner).cloned();
                     drop(file);
                     for (i, method) in projected.sites.iter().enumerate() {
                         if c.cancelled() {
                             return Err(Status::Cancelled);
                         }
                         if method.name.starts_with(prefix)
+                            && !chain.unresolved.contains(&method.name)
                             && chain.hidden.insert(signature(method))
                             && !emit(
                                 method,
@@ -275,6 +292,7 @@ impl EditorProvider for JavaProvider {
                             return Ok(());
                         }
                     }
+                    chain.unresolved.extend(incomplete);
                 }
                 Ok(())
             };
@@ -406,7 +424,7 @@ impl EditorProvider for JavaProvider {
                     if !source.text.contains(receiver_name(owner)) {
                         continue;
                     }
-                    let target = members(owner, path, source.version)?;
+                    let target = members(owner, path, source.version, &mut chain)?;
                     chain.observe(owner, &target);
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
@@ -508,6 +526,7 @@ impl EditorProvider for JavaProvider {
                         parent.map_or(call.owner.as_ref(), String::as_str),
                         path,
                         source.version,
+                        &mut ancestors,
                     )?
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?
