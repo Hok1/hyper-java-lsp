@@ -5,9 +5,10 @@ pub(crate) struct Modules(HashMap<String, Module>, HashMap<Id, Model>);
 struct Module {
     key: Id,
     compile: Vec<Id>,
+    direct: Vec<Id>,
     test: Vec<Id>,
 }
-type Dependency = (Id, Option<String>);
+type Dependency = (Id, Option<String>, Option<String>);
 fn dependencies(root: roxmltree::Node) -> Vec<Dependency> {
     child(root, "dependencies")
         .into_iter()
@@ -16,6 +17,9 @@ fn dependencies(root: roxmltree::Node) -> Vec<Dependency> {
         .filter_map(|d| {
             Some((
                 id(d)?,
+                child(d, "optional")
+                    .and_then(|s| s.text())
+                    .map(|s| s.trim().to_owned()),
                 child(d, "scope")
                     .and_then(|s| s.text())
                     .map(|v| v.trim().to_owned()),
@@ -89,6 +93,7 @@ impl Modules {
             Module {
                 key,
                 compile: vec![],
+                direct: vec![],
                 test: vec![],
             },
         );
@@ -118,7 +123,7 @@ impl Modules {
             let mut pending = chain.clone();
             let mut imported = HashSet::new();
             while let Some(model) = pending.pop() {
-                for (id, scope) in &model.managed {
+                for (id, _, scope) in &model.managed {
                     let id = resolve(id);
                     if scope.as_deref() == Some("import") {
                         if imported.insert(id.clone())
@@ -133,7 +138,7 @@ impl Modules {
             }
             let mut declared = HashSet::new();
             for model in chain {
-                for (id, scope) in &model.deps {
+                for (id, optional, scope) in &model.deps {
                     let id = resolve(id);
                     if !declared.insert(id.clone()) {
                         continue;
@@ -146,6 +151,13 @@ impl Modules {
                     {
                         Some("test" | "runtime") => module.test.push(id),
                         Some("import") => {}
+                        Some("provided") => module.direct.push(id),
+                        _ if optional
+                            .as_ref()
+                            .is_some_and(|s| expand(s, &vars).eq_ignore_ascii_case("true")) =>
+                        {
+                            module.direct.push(id)
+                        }
                         _ => module.compile.push(id),
                     }
                 }
@@ -178,8 +190,8 @@ impl Modules {
                 stack.extend(self.0.values().filter(|next| {
                     m.compile.contains(&next.key)
                         || (std::ptr::eq(m, start)
-                            && src.contains("/src/test/")
-                            && m.test.contains(&next.key))
+                            && (m.direct.contains(&next.key)
+                                || (src.contains("/src/test/") && m.test.contains(&next.key))))
                 }))
             }
         }

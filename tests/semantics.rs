@@ -252,3 +252,32 @@ fn direct_scope_from_parent_property() {
         0,
     );
 }
+
+#[test]
+fn non_exported_maven_dependencies() {
+    for (edge, exported) in [
+        ("<optional>true</optional>", false),
+        ("<optional>${hide}</optional>", false),
+        ("<scope>provided</scope>", false),
+        ("<optional>false</optional>", true),
+    ] {
+        let mut docs = json!({
+            "app/pom.xml":"<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>",
+            "lib/pom.xml":format!("<project><groupId>g</groupId><artifactId>lib</artifactId><properties><hide>true</hide></properties><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId>{edge}</dependency></dependencies></project>"),
+            "api/pom.xml":"<project><groupId>g</groupId><artifactId>api</artifactId></project>",
+            "api/src/main/java/Api.java":"interface Api {void run();}",
+            "lib/src/main/java/L.java":"class L {Api a; void f(){a.run();}}",
+            "app/src/main/java/C.java":"class C {Api a; void f(){a.run();}}"
+        });
+        let target = "api/src/main/java/Api.java";
+        check(&docs, "lib/src/main/java/L.java", "run()", target, 0);
+        let caller = "app/src/main/java/C.java";
+        if exported {
+            check(&docs, caller, "run()", target, 0)
+        } else {
+            assert_eq!(query(&docs, caller, "run()")["items"], json!([]), "{edge}");
+            docs["app/pom.xml"]=json!(docs["app/pom.xml"].as_str().unwrap().replace("</dependencies>","<dependency><groupId>g</groupId><artifactId>api</artifactId></dependency></dependencies>"));
+            check(&docs, caller, "run()", target, 0);
+        }
+    }
+}
