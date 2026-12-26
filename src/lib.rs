@@ -38,6 +38,8 @@ struct ChainStep {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Unit {
+    // Site, first cursor byte, exclusive end, argument ordinal.
+    arguments: Vec<(usize, usize, usize, usize)>,
     top_level: Vec<(usize, bool)>,
     syntax_gap: bool,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,

@@ -262,19 +262,18 @@ impl EditorProvider for JavaProvider {
                 return Ok(out);
             }
             let calls = unit.sites.iter().filter(|s| s.kind == "method" && s.call);
+            let mut active = None;
             let selected = match q.action {
                 Action::SignatureHelp(pos) => {
                     let offset = byte_offset(&snap.text, pos).map_err(status)?;
-                    calls
-                        .filter(|s| {
-                            let Ok(end) = byte_offset(&snap.text, span(s).end) else {
-                                return false;
-                            };
-                            snap.text.get(end..offset).is_some_and(|t| {
-                                t.trim_start().starts_with('(') && !t.contains([';', ')'])
-                            })
+                    unit.arguments
+                        .iter()
+                        .filter(|(_, start, end, _)| *start <= offset && offset < *end)
+                        .max_by_key(|(_, start, _, _)| *start)
+                        .and_then(|&(i, _, _, ordinal)| {
+                            active = Some(ordinal);
+                            unit.sites.get(i)
                         })
-                        .max_by_key(|s| span(s).start)
                         .into_iter()
                         .collect::<Vec<_>>()
                 }
@@ -351,14 +350,29 @@ impl EditorProvider for JavaProvider {
                     }
                     Action::SignatureHelp(_) => {
                         let signatures = list.iter().map(|(m, _)| signature(m)).collect::<Vec<_>>();
-                        let active_signature = signatures
+                        // Rank display candidates only. Unknown nested expressions
+                        // must not promote an overload with the wrong arity.
+                        let active_signature = list
                             .iter()
-                            .position(|s| *s == signature(call))
-                            .unwrap_or_default();
+                            .enumerate()
+                            .min_by_key(|(_, (method, _))| {
+                                let mismatches = method
+                                    .args
+                                    .iter()
+                                    .zip(call.args.iter())
+                                    .filter(|(expected, actual)| {
+                                        actual.as_str() != "?" && expected != actual
+                                    })
+                                    .count();
+                                (method.args.len().abs_diff(call.args.len()), mismatches)
+                            })
+                            .map(|(i, _)| i)
+                            .ok_or(Status::Error)?;
                         Entry::SignatureHelp {
                             signatures,
                             active_signature,
-                            active_parameter: (call.args.len() == 1).then_some(0),
+                            active_parameter: active
+                                .filter(|&i| i < list[active_signature].0.args.len()),
                         }
                     }
                     Action::Diagnostics(_) | Action::CodeActions { .. } => {
