@@ -251,12 +251,16 @@ pub(super) fn from_tree(
 }
 
 impl JavaProvider {
-    fn file(&self, doc: Document, text: &str, c: &Cancellation) -> Result<File, Status> {
+    fn file(
+        &self,
+        h: &Handle,
+        id: &str,
+        doc: Document,
+        text: &str,
+        c: &Cancellation,
+    ) -> Result<File, Status> {
         if let Some(shared) = &self.shared {
-            match shared.declarations(doc.clone(), c) {
-                Err(hyper_lsp_core::Error::Missing) if self.manifest_required => {}
-                other => return other.map_err(super::status),
-            }
+            return shared.declarations(h, id, doc, c).map_err(super::status);
         }
         parse(doc, text, c)
     }
@@ -295,7 +299,7 @@ impl HostedProvider for JavaProvider {
         let snap = h
             .read(&s.session_id, &s.document.uri)
             .map_err(|_| Status::Error)?;
-        let f = self.file(s.document.clone(), &snap.text, c)?;
+        let f = self.file(h, &s.session_id, s.document.clone(), &snap.text, c)?;
         page(
             q,
             f.rows
@@ -312,8 +316,7 @@ impl HostedProvider for JavaProvider {
             return Err(Status::Unsupported);
         }
         let (paths, manifest) =
-            super::inventory(h, &s.session_id, s.revision, c, self.manifest_required)
-                .map_err(super::status)?;
+            super::inventory(h, &s.session_id, s.revision, c).map_err(super::status)?;
         let mut paths: BTreeSet<_> = paths.into_iter().filter(|u| u.ends_with(".java")).collect();
         let epoch = {
             let edits = rt.edits.lock().map_err(|_| Status::Error)?;
@@ -337,6 +340,8 @@ impl HostedProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let mut file = self.file(
+                h,
+                &s.session_id,
                 Document {
                     uri,
                     version: snap.version,

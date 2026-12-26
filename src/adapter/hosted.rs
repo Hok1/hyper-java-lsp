@@ -23,7 +23,6 @@ fn status(e: Error) -> Status {
     }
 }
 pub struct JavaProvider {
-    manifest_required: bool,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -33,7 +32,6 @@ impl JavaProvider {
     pub fn new(workspace: &str, host: Arc<dyn HostServices>) -> Self {
         Self {
             workspace: workspace.into(),
-            manifest_required: false,
             shared: None,
             host,
             handles: Mutex::default(),
@@ -145,9 +143,9 @@ impl JavaProvider {
         #[cfg(test)]
         let input_timer = crate::route_probe::start("inputs");
         let (uris, manifest) = if local {
-            (Vec::new(), self.manifest_required)
+            (Vec::new(), h.has_manifest())
         } else {
-            inventory(h, &r.session_id, r.revision, c, self.manifest_required)?
+            inventory(h, &r.session_id, r.revision, c)?
         };
         let mut paths: std::collections::BTreeSet<_> = uris.into_iter().collect();
         // Preserve the attachment's serial working allowance. Only the legacy
@@ -244,6 +242,17 @@ impl JavaProvider {
                 if !supported(uri) {
                     continue;
                 }
+                // Core reauthorizes nonresident text inside file_facts. Read
+                // separate snapshots only for version checks and text consumers.
+                if manifest
+                    && !route_only
+                    && uri.ends_with(".java")
+                    && r.document.as_ref().is_none_or(|d| d.uri != *uri)
+                    && let Some(shared) = &self.shared
+                {
+                    files.insert(uri.clone(), shared.unit(h, &r.session_id, uri, c)?);
+                    continue;
+                }
                 let transient;
                 let snap = if let Some(s) = inputs.get(uri) {
                     s
@@ -268,13 +277,7 @@ impl JavaProvider {
                 if route_only {
                     if uri.ends_with(".java") && crate::java::may_map(text) {
                         let unit = if let Some(shared) = &self.shared {
-                            match shared.route_unit(uri, c) {
-                                Err(Error::Missing) if manifest => {
-                                    crate::java::routes(&mut parser, text)
-                                        .ok_or(Error::Unavailable)?
-                                }
-                                result => result?,
-                            }
+                            shared.route_unit(h, &r.session_id, uri, c)?
                         } else {
                             crate::java::routes(&mut parser, text).ok_or(Error::Unavailable)?
                         };
@@ -291,7 +294,7 @@ impl JavaProvider {
                 } else if uri.ends_with(".xml") {
                     mapper(text)
                 } else if let Some(shared) = &self.shared {
-                    shared.authorized_unit(uri, text, c)?
+                    shared.unit(h, &r.session_id, uri, c)?
                 } else {
                     parse(&mut parser, text)
                 };
@@ -346,14 +349,8 @@ impl JavaProvider {
 }
 // Older hosts only expose resident inputs. An interrupted manifest must
 // never become a successful query against just that resident subset.
-fn inventory(
-    h: &Handle,
-    id: &str,
-    revision: u64,
-    c: &Cancellation,
-    required: bool,
-) -> Result<(Vec<String>, bool)> {
-    if !required {
+fn inventory(h: &Handle, id: &str, revision: u64, c: &Cancellation) -> Result<(Vec<String>, bool)> {
+    if !h.has_manifest() {
         return Ok((h.list(), false));
     }
     let mut paths = Vec::new();
@@ -481,6 +478,19 @@ impl Attached {
     }
 }
 impl HostServices for Attached {
+    fn has_manifest(&self) -> bool {
+        self.host.has_manifest()
+    }
+    fn file_facts(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<Arc<hyper_lsp_core::shared::Facts>> {
+        self.active()?;
+        self.host.file_facts(id, analysis, uri, c)
+    }
     fn visit_files(
         &self,
         id: &str,

@@ -1,6 +1,6 @@
 use super::{JavaProvider, Unit, views};
 use hyper_lsp_core::{
-    Cancellation, Document, Error, Result,
+    Cancellation, Document, Error, Handle, Result,
     shared::{Analysis, Runtime, Session},
 };
 use std::sync::{
@@ -40,6 +40,7 @@ impl Sink<'_> {
 
 /// Install once per authorized runtime. Registration is separate from session attachment.
 pub struct JavaFacts {
+    working_bytes: usize,
     analysis: Analysis,
     parses: Arc<AtomicUsize>,
 }
@@ -125,7 +126,11 @@ impl JavaFacts {
             bytes.shrink_to_fit();
             Ok(bytes)
         })?;
-        Ok(Self { analysis, parses })
+        Ok(Self {
+            analysis,
+            parses,
+            working_bytes,
+        })
     }
     pub fn analysis(&self) -> &Analysis {
         &self.analysis
@@ -142,12 +147,12 @@ impl JavaFacts {
         let bound = session.handle_with_files(files);
         let mut p = self.provider(session);
         p.host = bound.host;
-        p.manifest_required = true;
         p
     }
     pub fn provider(&self, session: Arc<Session>) -> JavaProvider {
         let mut p = JavaProvider::new(&session.handle().workspace, session.clone());
         p.shared = Some(Shared {
+            working_bytes: self.working_bytes,
             parses: self.parses.clone(),
             generation: super::generation(),
             session,
@@ -157,6 +162,7 @@ impl JavaFacts {
     }
 }
 pub(super) struct Shared {
+    working_bytes: usize,
     parses: Arc<AtomicUsize>,
     pub(super) generation: u64,
     session: Arc<Session>,
@@ -176,11 +182,45 @@ impl Shared {
         uri: &str,
         c: &Cancellation,
         part: Section,
+        (h, id): (&Handle, &str),
+        extract: impl FnOnce(&tree_sitter::Tree, &str) -> Result<T>,
     ) -> Result<T> {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
-        let view = self.session.view(&self.analysis, uri)?;
-        let facts = self.session.facts(&view, c)?;
+        let facts = if h.has_manifest() {
+            match h.file_facts(id, &self.analysis, uri, c) {
+                // The combined encoding can overflow even when one projection fits.
+                // Reauthorize, reacquire both allowances and compute only that projection.
+                Err(Error::BudgetExceeded) if self.working_bytes >= 65536 => {
+                    let _work = h.reserve(self.working_bytes)?;
+                    let snap = h.read(id, uri)?;
+                    let _source = h.reserve(snap.text.len())?;
+                    if c.cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let mut parser = tree_sitter::Parser::new();
+                    parser
+                        .set_language(&tree_sitter_java::LANGUAGE.into())
+                        .map_err(|_| Error::Invalid)?;
+                    self.parses.fetch_add(1, Ordering::Relaxed);
+                    let tree = parser
+                        .parse(snap.text.as_bytes(), None)
+                        .ok_or(Error::Unavailable)?;
+                    let value = extract(&tree, &snap.text)?;
+                    if c.cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if h.revision() != snap.revision {
+                        return Err(Error::Stale);
+                    }
+                    return Ok(value);
+                }
+                result => result?,
+            }
+        } else {
+            let view = self.session.view(&self.analysis, uri)?;
+            self.session.facts(&view, c)?
+        };
         #[cfg(test)]
         drop(fetch);
         let bytes = facts.as_slice();
@@ -199,36 +239,42 @@ impl Shared {
         let _timer = crate::route_probe::start("decode");
         serde_json::from_slice(section).map_err(|_| Error::Invalid)
     }
-    pub(super) fn route_unit(&self, uri: &str, c: &Cancellation) -> Result<Unit> {
+    pub(super) fn route_unit(
+        &self,
+        h: &Handle,
+        id: &str,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<Unit> {
         Ok(Unit {
-            routes: self.read(uri, c, Section::Routes)?,
+            routes: self.read(uri, c, Section::Routes, (h, id), |tree, text| {
+                Ok(crate::java::from_tree(tree, text).routes)
+            })?,
             ..Unit::default()
         })
     }
-    // Session::view requires residency. For a nonresident authorized snapshot
-    // decode just this unit without applying Saved or creating a second index.
-    pub(super) fn authorized_unit(&self, uri: &str, text: &str, c: &Cancellation) -> Result<Unit> {
-        match self.unit(uri, c) {
-            Err(Error::Missing) => {
-                if c.cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let mut parser = tree_sitter::Parser::new();
-                parser
-                    .set_language(&tree_sitter_java::LANGUAGE.into())
-                    .map_err(|_| Error::Invalid)?;
-                self.parses.fetch_add(1, Ordering::Relaxed);
-                let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
-                Ok(crate::java::from_tree(&tree, text))
-            }
-            result => result,
-        }
+    pub(super) fn unit(&self, h: &Handle, id: &str, uri: &str, c: &Cancellation) -> Result<Unit> {
+        self.read(uri, c, Section::Unit, (h, id), |tree, text| {
+            Ok(crate::java::from_tree(tree, text))
+        })
     }
-    pub(super) fn unit(&self, uri: &str, c: &Cancellation) -> Result<Unit> {
-        self.read(uri, c, Section::Unit)
-    }
-    pub(super) fn declarations(&self, doc: Document, c: &Cancellation) -> Result<views::File> {
-        let file: views::File = self.read(&doc.uri, c, Section::Declarations)?;
+    pub(super) fn declarations(
+        &self,
+        h: &Handle,
+        id: &str,
+        doc: Document,
+        c: &Cancellation,
+    ) -> Result<views::File> {
+        let file: views::File =
+            self.read(&doc.uri, c, Section::Declarations, (h, id), |tree, text| {
+                views::from_tree(doc.clone(), text, c, tree).map_err(|_| {
+                    if c.cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::Invalid
+                    }
+                })
+            })?;
         Ok(file.bind(doc))
     }
 }
@@ -245,6 +291,7 @@ impl JavaFacts {
         sources: impl IntoIterator<Item = std::result::Result<(String, String), String>>,
     ) -> std::result::Result<crate::Provider, String> {
         let session = rt.session("java-cli").map_err(|e| format!("{e:?}"))?;
+        let handle = session.handle();
         let p = self.provider(session);
         let shared = p.shared.as_ref().ok_or("session")?;
         let c = Cancellation::default();
@@ -254,10 +301,13 @@ impl JavaFacts {
                 text: text.into(),
             }])
             .map_err(|e| format!("{e:?}"))?;
-            let mut unit = shared.unit(uri, &c).map_err(|e| format!("{e:?}"))?;
-            unit.routes = shared
-                .read(uri, &c, Section::Routes)
+            let mut unit = shared
+                .unit(&handle, "java-cli", uri, &c)
                 .map_err(|e| format!("{e:?}"))?;
+            unit.routes = shared
+                .route_unit(&handle, "java-cli", uri, &c)
+                .map_err(|e| format!("{e:?}"))?
+                .routes;
             Ok(unit)
         })
     }
