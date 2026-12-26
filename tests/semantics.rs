@@ -524,3 +524,31 @@ fn ruoyi_mapper_result_alias() {
         assert_eq!(result["items"][0]["range"]["start"]["line"], line);
     }
 }
+
+#[test]
+fn mapper_inherited_property_follows_visible_superclass() {
+    let mut docs = json!({
+        "Mapper.xml":r#"<mapper namespace="p.Mapper"><resultMap id="row" type="User"><result property="createBy"/></resultMap><select id="load" resultMap="row"/></mapper>"#,
+        "Mapper.java":"package p; public interface Mapper { model.User load(); }",
+        "User.java":"package model; import shared.Audit; public class User extends Audit<Long> {}",
+        "Audit.java":"package shared; public class Audit<T> extends Base<T> {}",
+        "Base.java":"package shared; public class Base<T> { private T createBy; }",
+        "Fake.java":"package model; public class Base { private String createBy; }",
+        "src/test/java/TestBase.java":"package shared; public class Base { private String createBy; }"});
+    let check_target = |docs: &Value, path: &str| {
+        let result = query(docs, "Mapper.xml", "createBy");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["items"][0]["uri"], format!("file:///src/{path}"));
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"][0]["confidence"], "inferred");
+    };
+    check_target(&docs, "Base.java");
+    docs["Audit.java"] =
+        json!("package shared; public class Audit<T> extends Base<T> { private T createBy; }");
+    check_target(&docs, "Audit.java");
+    docs["User.java"] = json!("package model; public class User extends missing.Audit {}");
+    assert_eq!(query(&docs, "Mapper.xml", "createBy")["items"], json!([]));
+    docs["User.java"] =
+        json!("package model; public class User extends Loop {} class Loop extends User {}");
+    assert_eq!(query(&docs, "Mapper.xml", "createBy")["items"], json!([]));
+}
