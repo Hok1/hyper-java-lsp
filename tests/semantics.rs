@@ -34,13 +34,63 @@ fn inherited_properties() {
 
 #[test]
 fn bom_scope() {
-    let docs = json!({
+    let mut docs = json!({
 "bom/pom.xml":"<project><groupId>g</groupId><artifactId>bom</artifactId><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId><scope>test</scope></dependency></dependencies></dependencyManagement></project>",
 "app/pom.xml":"<project><groupId>g</groupId><artifactId>app</artifactId><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId></dependency></dependencies></project>",
 "api/pom.xml":"<project><groupId>g</groupId><artifactId>api</artifactId></project>",
 "app/src/main/java/C.java":"class C { Api a; void go(){a.run();} }",
 "app/src/test/java/T.java":"class T { Api a; void go(){a.run();} }",
 "api/src/main/java/Api.java":"interface Api {void run();}"});
+    assert_eq!(
+        query(&docs, "app/src/main/java/C.java", "run()")["items"],
+        json!([])
+    );
+    check(
+        &docs,
+        "app/src/test/java/T.java",
+        "run()",
+        "api/src/main/java/Api.java",
+        0,
+    );
+    // A consumer property cannot change an imported BOM's own dependency scope.
+    docs["bom/pom.xml"] = json!(
+        docs["bom/pom.xml"]
+            .as_str()
+            .unwrap()
+            .replace(
+                "<dependencyManagement>",
+                "<properties><visibility>test</visibility></properties><dependencyManagement>"
+            )
+            .replace("<scope>test</scope>", "<scope>${visibility}</scope>")
+    );
+    docs["app/pom.xml"] = json!(docs["app/pom.xml"].as_str().unwrap().replace(
+        "<dependencyManagement>",
+        "<properties><visibility>compile</visibility></properties><dependencyManagement>"
+    ));
+    assert_eq!(
+        query(&docs, "app/src/main/java/C.java", "run()")["items"],
+        json!([])
+    );
+    check(
+        &docs,
+        "app/src/test/java/T.java",
+        "run()",
+        "api/src/main/java/Api.java",
+        0,
+    );
+    // Local management takes precedence over the imported scope.
+    docs["app/pom.xml"] = json!(docs["app/pom.xml"].as_str().unwrap()
+        .replace("</dependencies></dependencyManagement>", "<dependency><groupId>g</groupId><artifactId>api</artifactId><scope>compile</scope></dependency></dependencies></dependencyManagement>"));
+    check(
+        &docs,
+        "app/src/main/java/C.java",
+        "run()",
+        "api/src/main/java/Api.java",
+        0,
+    );
+    docs["app/pom.xml"] = json!(
+        "<project><parent><groupId>g</groupId><artifactId>bom</artifactId></parent><artifactId>app</artifactId><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId><version>2</version></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId></dependency></dependencies></project>"
+    );
     assert_eq!(
         query(&docs, "app/src/main/java/C.java", "run()")["items"],
         json!([])

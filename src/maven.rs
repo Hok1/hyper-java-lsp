@@ -70,6 +70,79 @@ fn id(n: roxmltree::Node) -> Option<Id> {
         child(n, "artifactId")?.text()?.trim().into(),
     ))
 }
+fn context<'a>(
+    models: &'a HashMap<Id, Model>,
+    key: &Id,
+) -> (Vec<&'a Model>, HashMap<String, String>) {
+    let mut vars = HashMap::from([
+        ("project.groupId".to_owned(), key.0.clone()),
+        ("project.artifactId".to_owned(), key.1.clone()),
+    ]);
+    let mut seen = HashSet::new();
+    let mut current = Some(key);
+    let mut chain = vec![];
+    while let Some(id) = current
+        && seen.insert(id)
+        && let Some(model) = models.get(id)
+    {
+        for (k, v) in &model.properties {
+            vars.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        chain.push(model);
+        current = model.parent.as_ref();
+    }
+    (chain, vars)
+}
+
+// Resolve each imported model with its own parent properties. Visit direct
+// management before imports, then imports in declaration order, without recursion.
+fn managed_scopes(
+    models: &HashMap<Id, Model>,
+    key: &Id,
+    root: &[&Model],
+    properties: &HashMap<String, String>,
+) -> HashMap<(Id, bool), String> {
+    let mut scopes = HashMap::new();
+    let mut pending = vec![key.clone()];
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let imported;
+        let (chain, vars) = if &id == key {
+            (root, properties)
+        } else {
+            imported = context(models, &id);
+            (imported.0.as_slice(), &imported.1)
+        };
+        let start = pending.len();
+        let mut defaults = vec![];
+        for model in chain {
+            for ((g, n), _, scope, tests) in &model.managed {
+                let dep = (expand(g, vars), expand(n, vars));
+                let Some(scope) = scope else {
+                    // A version-only override still inherits the parent scope.
+                    defaults.push((dep, *tests));
+                    continue;
+                };
+                let scope = expand(scope, vars);
+                if scope == "import" {
+                    if models.contains_key(&dep) {
+                        pending.push(dep);
+                    }
+                } else {
+                    scopes.entry((dep, *tests)).or_insert(scope);
+                }
+            }
+        }
+        for dep in defaults {
+            scopes.entry(dep).or_insert_with(|| "compile".into());
+        }
+        pending[start..].reverse();
+    }
+    scopes
+}
 impl Modules {
     pub fn add(&mut self, uri: &str, s: &str) {
         let Ok(xml) = roxmltree::Document::parse(s) else {
@@ -109,41 +182,9 @@ impl Modules {
     pub fn resolve(&mut self) {
         for module in self.0.values_mut() {
             let key = &module.key;
-            let mut vars = HashMap::from([
-                ("project.groupId".to_owned(), key.0.clone()),
-                ("project.artifactId".to_owned(), key.1.clone()),
-            ]);
-            let mut seen = HashSet::new();
-            let mut current = Some(key);
-            let mut chain = vec![];
-            while let Some(id) = current
-                && seen.insert(id)
-                && let Some(model) = self.1.get(id)
-            {
-                for (k, v) in &model.properties {
-                    vars.entry(k.clone()).or_insert_with(|| v.clone());
-                }
-                chain.push(model);
-                current = model.parent.as_ref();
-            }
+            let (chain, vars) = context(&self.1, key);
+            let managed = managed_scopes(&self.1, key, &chain, &vars);
             let resolve = |(g, n): &Id| (expand(g, &vars), expand(n, &vars));
-            let mut managed = HashMap::new();
-            let mut pending = chain.clone();
-            let mut imported = HashSet::new();
-            while let Some(model) = pending.pop() {
-                for (id, _, scope, tests) in &model.managed {
-                    let id = resolve(id);
-                    if scope.as_deref() == Some("import") {
-                        if imported.insert(id.clone())
-                            && let Some(bom) = self.1.get(&id)
-                        {
-                            pending.push(bom)
-                        }
-                    } else if let Some(scope) = scope {
-                        managed.insert((id, *tests), expand(scope, &vars));
-                    }
-                }
-            }
             let mut declared = HashSet::new();
             for model in chain {
                 for (id, optional, scope, tests) in &model.deps {
