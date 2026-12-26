@@ -708,8 +708,28 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                         .count();
                     let args = field(n, if call { "arguments" } else { "parameters" })
                         .map(|a| {
+                            if call && !ctor {
+                                let mut start = a.start_byte() + 1;
+                                let mut ordinal = 0;
+                                for token in a.children(&mut a.walk()) {
+                                    if token.kind() == "," {
+                                        unit.arguments.push((
+                                            unit.sites.len(),
+                                            start,
+                                            token.end_byte(),
+                                            ordinal,
+                                        ));
+                                        ordinal += 1;
+                                        start = token.end_byte();
+                                    }
+                                }
+                                let end = a.end_byte()
+                                    + usize::from(a.has_error() && !text(a).ends_with(')'));
+                                unit.arguments.push((unit.sites.len(), start, end, ordinal));
+                            }
                             children(a)
                                 .into_iter()
+                                .filter(|v| !v.kind().ends_with("comment"))
                                 .enumerate()
                                 .map(|(position, v)| {
                                     if v.kind() == "method_invocation"

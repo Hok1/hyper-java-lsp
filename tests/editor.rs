@@ -128,6 +128,21 @@ fn user_service_draft() {
         line: 107,
         character: 42,
     };
+    for (line, name, argument, index) in [
+        (85, "importUser", "operName", 2),
+        (242, "insertUserAuth", "roleIds", 1),
+    ] {
+        let character = caller.lines().nth(line).unwrap().find(argument).unwrap() as u32;
+        let page = query(Action::SignatureHelp(Position {
+            line: line as u32,
+            character,
+        }));
+        assert!(
+            matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_signature,active_parameter}] if signatures[*active_signature].starts_with(name)&&*active_parameter==Some(index)),
+            "{name} {:?}",
+            page.items
+        );
+    }
     let old = query(Action::Hover(pos));
     assert!(
         matches!(&old.items[..],[Entry::Hover{source,signature,..}] if source.range.start.line==51&&signature=="selectUserById(Long)"),
@@ -545,4 +560,51 @@ fn ruoyi_format_selection() {
     };
     assert_eq!(edits.len(), 1);
     assert_eq!(apply_edits(&changed, edits).unwrap(), original);
+}
+
+#[test]
+fn signature_tracks_nested_arguments() {
+    let src = "class Caller { Api api; void go(Long id){ api.save(\"😀,)\", api.id(id),\n /*,)*/ id); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(
+            API,
+            "interface Api { void save(Long x); void save(String s,Long x,Long y); Long id(Long x); }",
+        ),
+        saved(USE, src),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |needle: &str| {
+        e.run(
+            e.query(
+                "sig",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::SignatureHelp(position(src, src.find(needle).unwrap()).unwrap()),
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    for (needle, param, signature) in [
+        (")\"", 0, "save(String,Long,Long)"),
+        ("api.id", 1, "save(String,Long,Long)"),
+        ("id),", 0, "id(Long)"),
+        ("id);", 2, "save(String,Long,Long)"),
+    ] {
+        let page = at(needle);
+        assert!(
+            matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_parameter,active_signature}] if signatures[*active_signature]==signature && *active_parameter==Some(param)),
+            "{needle}"
+        );
+    }
+    assert!(at("; }").items.is_empty());
+    assert_eq!(facts.parses(), 2);
 }
