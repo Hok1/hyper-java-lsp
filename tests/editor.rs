@@ -1143,3 +1143,54 @@ fn multiple_argument_diagnostics() {
         assert!(report.items.is_empty(), "{shadowed}: {:?}", report.items);
     }
 }
+
+#[test]
+fn nested_dependency_members() {
+    let src = "package app; import store.Box; import java.util.Map; class Caller { Box<Map<String, Long>> a; Box<Map<String, ?>> b; void f(){ a.get(); b.get(); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let api = "file:///fixture/lib/src/main/java/store/Box.java";
+    let caller = "file:///fixture/app/src/main/java/app/Caller.java";
+    rt.apply(&[
+        saved(caller,src),
+        saved(api, "package store; public interface Box<T> { T get(); }"),
+        saved("file:///fixture/lib/pom.xml","<project><groupId>g</groupId><artifactId>lib</artifactId></project>"),
+        saved("file:///fixture/app/pom.xml","<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>"),
+    ]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |needle: &str| position(src, src.find(needle).unwrap() + 2).unwrap();
+    let query = |action| {
+        e.run(
+            e.query(
+                "call",
+                Some(Document {
+                    uri: caller.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+
+    let complete = |receiver| {
+        query(Action::Completion {
+            position: at(receiver),
+            trigger: Some('.'),
+        })
+    };
+    let page = complete("a.get");
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{type_name:Some(t),label,..}] if t=="java.util.Map<String,Long>" && label=="get()"),
+        "{:?}",
+        page.items
+    );
+    assert!(complete("b.get").items.is_empty());
+    assert!(
+        matches!(&query(Action::Hover(at("a.get"))).items[..],[Entry::Hover{source,..}] if source.document.uri==api)
+    );
+}

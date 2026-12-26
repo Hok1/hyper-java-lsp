@@ -29,4 +29,15 @@ fn explicit_jar_is_query_local() {
         .is_err()
     );
     assert_eq!(p.query(&r)["items"], json!([]));
+
+    let caller = "import java.util.Map; import lib.Api; class C { Map<Map<String, Long>, Api> m; void f(Map<String,Long> key){m.get(key).run();} }";
+    let nested = create_provider("W", 1, "file:///w/", &json!({"C.java":caller})).unwrap();
+    let mut request = r.clone();
+    request["position"]["character"] = json!(caller.find("run()").unwrap());
+    let result = nested
+        .query_with_source(&request, uri, &bytes, 4096)
+        .unwrap();
+    assert_eq!(result["items"][0]["uri"], uri, "{result}");
+    assert_eq!(result["items"][0]["range"]["start"]["character"], 41);
+    assert_eq!(nested.query(&request)["items"], json!([]));
 }
