@@ -406,3 +406,62 @@ fn lombok_boolean_prefix() {
         json!([])
     );
 }
+
+#[test]
+fn nested_select_definition() {
+    let docs = json!({"Dao.xml":r#"<mapper namespace="p.Dao">
+<resultMap id="parent" type="p.Parent">
+<collection property="children" select="children"/>
+<association property="owner" select="p.Other.owner"/>
+<association property="missing" select="missing"/>
+</resultMap>
+<select id="children">select 1</select>
+<update id="missing">update t set x=1</update>
+</mapper>"#,
+"Other.xml":r#"<mapper namespace="p.Other"><select id="children"/><select id="owner"/></mapper>"#,
+"Dao.java":"package p; interface Dao { void children(); void missing(); }"});
+    check(&docs, "Dao.xml", "children\"/>", "Dao.xml", 6);
+    check(&docs, "Dao.xml", "owner\"/>", "Other.xml", 0);
+    assert_eq!(query(&docs, "Dao.xml", "missing\"/>")["items"], json!([]));
+    check(&docs, "Dao.xml", "children\">select", "Dao.java", 0);
+    let mut vendor = docs.clone();
+    vendor["Other.xml"] =
+        json!(r#"<mapper namespace="p.Other"><select id="owner" databaseId="oracle"/></mapper>"#);
+    let page = query(&vendor, "Dao.xml", "owner\"/>");
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["items"][0]["confidence"], "inferred");
+}
+
+#[test]
+#[ignore = "requires authorized mall snapshot"]
+fn mall_nested_selects() {
+    let xml=std::fs::read_to_string("target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-admin/src/main/resources/dao/PmsProductDao.xml").unwrap();
+    let docs = json!({"Dao.xml":xml});
+    for (name, line) in [
+        ("selectSubjectProductRelationByProductId", 37),
+        ("selectPrefrenceAreaProductRelationByProductId", 40),
+    ] {
+        check(&docs, "Dao.xml", name, "Dao.xml", line);
+    }
+}
+
+#[test]
+fn nested_select_draft_is_private() {
+    let caller = r#"<mapper namespace="p.Dao"><resultMap id="items" type="p.Row"><collection property="items" select="p.Other.rows"/></resultMap></mapper>"#;
+    let docs = json!({"Dao.xml":caller, "Other.xml":r#"<mapper namespace="p.Other"><select id="rows"/></mapper>"#});
+    let mut p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let target = "file:///src/Other.xml";
+    let request = |session: &str| json!({"contract":"H1","workspaceId":"W","revision":1,"sessionId":session,"requestId":"r","operation":"definition","document":{"uri":"file:///src/Dao.xml","version":1},"position":{"line":0,"character":caller.find("rows").unwrap()}});
+    assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
+    p.change(
+        "A",
+        target,
+        2,
+        r#"<mapper namespace="p.Other"><select id="renamed"/></mapper>"#,
+    )
+    .unwrap();
+    assert_eq!(p.query(&request("A"))["items"], json!([]));
+    assert_eq!(p.query(&request("B"))["items"][0]["uri"], target);
+    p.close("A", target);
+    assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
+}

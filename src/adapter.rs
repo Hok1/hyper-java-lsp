@@ -657,14 +657,18 @@ impl Provider {
                 .filter(|_| r["operation"] == "definition");
             let mut beans = Vec::new();
             let from_xml = r["document"]["uri"].as_str().unwrap().ends_with(".xml");
-            let xml_link = matches!(hit.kind, "sql" | "resultMap");
+            let nested_select = from_xml && hit.kind == "statement" && hit.call;
+            let xml_link = matches!(hit.kind, "sql" | "resultMap") || nested_select;
             let to_xml = xml_link
                 || !from_xml
                     && !hit.call
                     && r["operation"] == "definition"
                     && self.files.keys().filter(|u| u.ends_with(".xml")).any(|u| {
                         current(u).unwrap().sites.iter().any(|x| {
-                            x.kind == "statement" && x.owner == hit.owner && x.name == hit.name
+                            x.kind == "statement"
+                                && !x.call
+                                && x.owner == hit.owner
+                                && x.name == hit.name
                         })
                     });
             for (uri, f) in visible() {
@@ -728,6 +732,17 @@ impl Provider {
                                     owners.iter().any(|v| v == x.owner.as_ref())
                                 })
                         }
+                    };
+                    let conditional = if nested_select && !x.call {
+                        let Ok(id) = f
+                            .xml_selects
+                            .binary_search_by_key(&site_index, |(idx, _)| *idx)
+                        else {
+                            continue;
+                        };
+                        f.xml_selects[id].1
+                    } else {
+                        false
                     };
                     let eligible = if r["operation"] == "references" {
                         x.call || r["includeDeclaration"] == true
@@ -819,7 +834,7 @@ impl Provider {
                                     x.args == hit.args
                                 })
                     {
-                        inferred |= x.args.iter().chain(&hit.args).any(|a| a == "?");
+                        inferred |= conditional || x.args.iter().chain(&hit.args).any(|a| a == "?");
                         if r["operation"] == "hover" {
                             emit(&|| {
                                 let text = format!("{}.{}({})", x.owner, x.name, x.args.join(", "));
