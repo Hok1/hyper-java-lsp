@@ -117,6 +117,8 @@ impl JavaFacts {
             out.reserve_output(size as usize)?;
             out.append(&boundary.to_le_bytes())?;
             out.append(&routes_end.to_le_bytes())?;
+            // Core checks the writer's sticky error before the closure result.
+            // A failed append therefore preserves Cancelled or BudgetExceeded.
             serde_json::to_writer(&mut *out, &routes).map_err(|_| Error::Invalid)?;
             serde_json::to_writer(&mut *out, &unit).map_err(|_| Error::Invalid)?;
             drop(unit);

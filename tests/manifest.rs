@@ -665,6 +665,10 @@ fn dense_durable_structure() {
             now.elapsed().as_micros()
         );
         assert!(len > 500_000);
+        assert_eq!(
+            rt.cache_stats().unwrap().hits,
+            if phase == "restart" { 1 } else { 0 }
+        );
         drop(batch);
         assert_eq!(java.parses(), usize::from(phase != "restart"));
         let provider = java.provider(session.clone());
@@ -692,7 +696,9 @@ fn dense_durable_structure() {
         }
         assert_eq!(names.len(), 3001);
         assert_eq!(names[0], "Api");
-        assert_eq!(names[1501], "method1500");
+        for (i, name) in names[1..3000].iter().enumerate() {
+            assert_eq!(name, &format!("method{i}"));
+        }
         assert_eq!(
             names[3000],
             if phase == "edit" {
