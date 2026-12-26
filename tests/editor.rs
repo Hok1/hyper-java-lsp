@@ -1531,8 +1531,8 @@ fn mall_repository_missing_then_synthetic_parent() {
 
 #[test]
 fn generic_argument_across_files() {
-    let src = "package app; import lib.Box; class Caller { Box<String> text; Box<Long> ids; void f(Long id){ text.put(id); ids.put(id); } }";
-    let api = "package lib; public interface Box<T> { void put(T value); }";
+    let src = "package app; import lib.Box; class Caller { Box<String> text; Box<Long> ids; void f(Long id){ text.put(id); ids.put(id); text.ids().put(id); } }";
+    let api = "package lib; public interface Box<T> { Box<Long> ids(); void put(T value); }";
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
     rt.apply(&[saved(USE, src), saved(API, api)]).unwrap();
