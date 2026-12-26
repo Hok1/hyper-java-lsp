@@ -541,6 +541,10 @@ impl Provider {
             {
                 inferred = true;
                 let targets = alias_targets.insert(std::collections::HashSet::new());
+                // Borrow only edges and owners for this one property. Never combine
+                // a field in a hidden module with a visible mapper declaration.
+                let mut parents = HashMap::new();
+                let mut fields = std::collections::HashSet::new();
                 for (uri, file) in visible() {
                     if !uri.ends_with(".java")
                         || uri.contains("/src/test/")
@@ -565,6 +569,24 @@ impl Provider {
                             return stop("budgetExceeded");
                         }
                         remaining -= 1;
+                        if hit.kind == "field" && !method.call {
+                            let owner = method.owner.as_ref();
+                            if method.kind == "class" {
+                                let parent = file
+                                    .base
+                                    .get(owner)
+                                    .filter(|_| !file.syntax_gap)
+                                    .and_then(|name| crate::java::applied(name))
+                                    .map(|(base, _)| base);
+                                // Duplicate class definitions cannot prove a superclass.
+                                parents
+                                    .entry(owner)
+                                    .and_modify(|edge| *edge = None)
+                                    .or_insert(parent);
+                            } else if method.kind == "field" && method.name == hit.name {
+                                fields.insert(owner);
+                            }
+                        }
                         if method.call
                             || method.kind != "method"
                             || method.owner.as_ref() != aliases.namespace
@@ -590,6 +612,25 @@ impl Provider {
                             {
                                 targets.insert(target);
                             }
+                        }
+                    }
+                }
+                if hit.kind == "field" {
+                    let mut visited = std::collections::HashSet::new();
+                    for start in std::mem::take(targets) {
+                        let mut current = start;
+                        while visited.insert(current) {
+                            if cancel() {
+                                return stop("cancelled");
+                            }
+                            if fields.contains(current) {
+                                targets.insert(current);
+                                break;
+                            }
+                            let Some(&Some(parent)) = parents.get(current) else {
+                                break;
+                            };
+                            current = parent;
                         }
                     }
                 }
