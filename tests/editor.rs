@@ -1600,4 +1600,22 @@ fn generic_argument_across_files() {
     }])
     .unwrap();
     assert_eq!(report().items.len(), 1);
+    for alternate in [
+        "package lib; public interface Box<T> { void put(T v); void put(Long v); }",
+        "package lib; public interface Box<T> { <T> void put(T v); }",
+        "package lib; public interface Box<T> extends Parent { void put(T v); }",
+        "package lib; public interface Box<T extends Number> { void put(T v); }",
+        "package lib; interface Box<T> { void put(T v); }",
+        "package lib; public class Box<T> { private void put(T v){} }",
+    ] {
+        rt.apply(&[saved(API, alternate)]).unwrap();
+        let page = report();
+        assert!(page.items.is_empty(), "{alternate} {:?}", page.items);
+    }
+    rt.apply(&[
+        saved(API, api),
+        saved("file:///fixture/duplicate.java", api),
+    ])
+    .unwrap();
+    assert!(report().items.is_empty());
 }
