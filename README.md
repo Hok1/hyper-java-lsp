@@ -95,4 +95,4 @@ Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_wit
 
 ### 手动块缩进
 
-通过 editor.v1 的 Action::Format 传入 style 为 `default` 和当前换行符。返回 Partial，仅处理 Java 类、接口和语句块等直接子节点的行首缩进，默认四空格。保留现有换行和文本块内部内容。选区必须包含被替换的整段缩进。未知样式和语法错误返回 Unsupported。宿主先 revalidate，再用 apply_edits 校验原文，一次应用同文档变更。暂不解析项目格式化配置或自动换行。
+通过 editor.v1 的 Action::Format 传入 style 为 `default` 和当前换行符。返回 Partial，仅处理 Java 类、接口和语句块等直接子节点的行首缩进，默认四空格。保留现有换行和文本块内部内容。选区必须包含被替换的整段缩进。未知样式和语法错误返回 Unsupported。宿主先 revalidate，再用 apply_edits 校验原文，一次应用同文档变更。宿主将允许读取的祖先 .editorconfig 纳入清单，配置变化后重绑快照。支持 root、通用或 Java 后缀和文件名规则、indent_style、indent_size（1–256 空格）、tab_width 和 unset。混合宽度或无法确定的缩进匹配返回 Unsupported。暂不执行项目格式化工具或自动换行。
