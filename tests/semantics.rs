@@ -465,3 +465,30 @@ fn nested_select_draft_is_private() {
     p.close("A", target);
     assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
 }
+
+#[test]
+fn mapper_result_alias_requires_return_evidence() {
+    let mut docs = json!({
+        "Mapper.xml":r#"<mapper namespace="p.Mapper">
+<resultMap id="row" type="User"><result property="userName" column="user_name"/></resultMap>
+<select id="load" resultMap="row"/>
+</mapper>"#,
+        "Mapper.java":"package p; import model.User; public interface Mapper { User load(Long id); }",
+        "User.java":"package model; public class User { public String userName; }",
+        "Fake.java":"package fake; public class User { public String userName; }"});
+    for key in ["User", "userName"] {
+        let result = query(&docs, "Mapper.xml", key);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["items"][0]["uri"], "file:///src/User.java");
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"][0]["confidence"], "inferred");
+    }
+    for source in [
+        "package p; interface Mapper { model.User other(); }",
+        "package other; interface Mapper { model.User load(); }",
+        "package p; interface Mapper { fake.Other load(); }",
+    ] {
+        docs["Mapper.java"] = json!(source);
+        assert_eq!(query(&docs, "Mapper.xml", "userName")["items"], json!([]));
+    }
+}
