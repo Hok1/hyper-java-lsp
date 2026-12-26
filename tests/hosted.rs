@@ -487,3 +487,57 @@ fn q106_large() {
     );
     assert_eq!(overrides(&src).len(), 1);
 }
+
+#[test]
+fn dense_tail() {
+    let rt =
+        shared::Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(64_000_000))).unwrap();
+    let facts = hyper_java_lsp::JavaFacts::install(&rt, 4_000_000).unwrap();
+    let mut text = String::from("class Dense {\n");
+    for i in 0..2050 {
+        text.push_str(&format!("void f{i}() {{}}\n"));
+    }
+    text.push('}');
+    rt.apply(&[Change::Saved {
+        uri: doc("Dense").uri,
+        text: text.into(),
+    }])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let q = v.query(
+        "tail",
+        doc("Dense"),
+        Some(Range {
+            start: pos(2050, 0),
+            end: pos(2051, 0),
+        }),
+        200,
+    );
+    let page = v.structure(&q, &Cancellation::default());
+    assert!(
+        page.items
+            .iter()
+            .any(|s| s.signature.as_deref() == Some("f2049()")),
+        "{:?}",
+        page.status
+    );
+    let mut q = v.query("all", doc("Dense"), None, 200);
+    let mut count = 0;
+    loop {
+        let page = v.structure(&q, &Cancellation::default());
+        assert_eq!(page.status, Status::Ok);
+        for item in &page.items {
+            assert_eq!(item.selection.start.line, count);
+            count += 1;
+        }
+        let Some(next) = page.next_query("next") else {
+            break;
+        };
+        q = next;
+    }
+    assert_eq!(count, 2051);
+    assert_eq!(facts.parses(), 1);
+}

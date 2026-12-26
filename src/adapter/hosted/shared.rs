@@ -54,7 +54,7 @@ impl JavaFacts {
         }
         let analysis = Analysis {
             provider: "java".into(),
-            version: 4,
+            version: 5,
             config: format!("java:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
