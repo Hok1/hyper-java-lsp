@@ -208,6 +208,42 @@ fn user_service_draft() {
         )
     );
     assert_eq!(facts.parses(), 3);
+    let edited = api.replace(
+        "Boolean isUpdateSupport, String operName",
+        "Boolean isUpdateSupport, Long operName",
+    );
+    assert_ne!(api, edited);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 3,
+        },
+        text: edited.into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&page, &c), Err(Status::Stale));
+    let report = query(Action::Diagnostics(Scope::File));
+    let [
+        Entry::Diagnostic {
+            location,
+            related,
+            fix_ids,
+            ..
+        },
+    ] = &report.items[..]
+    else {
+        panic!("{:?}", report.items)
+    };
+    assert_eq!(location.range.start.line, 85);
+    assert_eq!(
+        &caller[byte_offset(&caller, location.range.start).unwrap()
+            ..byte_offset(&caller, location.range.end).unwrap()],
+        "operName"
+    );
+    assert_eq!(related[0].range.start.line, 215);
+    assert!(fix_ids.is_empty());
+    assert_eq!(facts.parses(), 4);
 }
 
 #[test]
@@ -1041,4 +1077,69 @@ fn applied_receiver_is_not_erased() {
     assert!(
         matches!(&query(Action::Completion{position:at("a.put"),trigger:Some('.')}).items[..],[Entry::Completion{type_name:Some(t),..}] if t=="java.lang.reflect.Method")
     );
+}
+
+#[test]
+fn multiple_argument_diagnostics() {
+    let src = "class Caller { Api a; void f(Long id){ a.save(id, \"😀,)\",\n id); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, src),
+        saved(
+            API,
+            "interface Api { void save(String a,String b,String c); }",
+        ),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let ticket = |action| {
+        e.query(
+            "q",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            action,
+            1,
+        )
+    };
+    let first = e.run(ticket(Action::Diagnostics(Scope::File)), &c);
+    let second = e.run(first.next.unwrap(), &c);
+    assert!(second.next.is_none());
+    let [Entry::Diagnostic { id: first_id, .. }] = &first.items[..] else {
+        panic!()
+    };
+    let [Entry::Diagnostic { id, location, .. }] = &second.items[..] else {
+        panic!()
+    };
+    assert_ne!(id, first_id);
+    assert_eq!(location.range.start.line, 1);
+    let fix = e.run(
+        ticket(Action::CodeActions {
+            diagnostic_id: id.clone(),
+            range: location.range,
+        }),
+        &c,
+    );
+    let [Entry::CodeAction { edits, .. }] = &fix.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(src, edits).unwrap(),
+        src.replace("\n id);", "\n java.lang.String.valueOf(id));")
+    );
+    for shadowed in [
+        "interface Api<@A String> { void save(String a,String b,String c); }",
+        "interface Api<String> { void save(String a,String b,String c); }",
+        "interface Api { <String> void save(String a,String b,String c); }",
+    ] {
+        rt.apply(&[saved(API, shadowed)]).unwrap();
+        let report = e.run(ticket(Action::Diagnostics(Scope::File)), &c);
+        assert!(report.items.is_empty(), "{shadowed}: {:?}", report.items);
+    }
 }
