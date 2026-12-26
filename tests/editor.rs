@@ -1,0 +1,316 @@
+use hyper_java_lsp::JavaFacts;
+use hyper_lsp_core::{editor::*, shared::Runtime, *};
+use std::sync::Arc;
+const API: &str = "file:///fixture/Api.java";
+const USE: &str = "file:///fixture/Caller.java";
+const SRC: &str = "class Caller { Api api; void go(Long id){ api.run(id); } }";
+fn saved(uri: &str, text: &str) -> Change {
+    Change::Saved {
+        uri: uri.into(),
+        text: text.into(),
+    }
+}
+#[test]
+fn draft_signature_reaches_caller() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(API, "interface Api { void run(Long id); }"),
+        saved(USE, SRC),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "id",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let pos = position(SRC, SRC.find("id);").unwrap()).unwrap();
+    let sig = || query(Action::SignatureHelp(pos));
+    let diagnostics = || query(Action::Diagnostics(Scope::File));
+    assert!(diagnostics().items.is_empty());
+    let old = sig();
+    assert!(
+        matches!(&old.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["run(Long)"])
+    );
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: "interface Api { void run(String id); }".into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    assert!(
+        matches!(&sig().items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["run(String)"])
+    );
+    let at = position(SRC, SRC.find("run(").unwrap() + 2).unwrap();
+    let members = query(Action::Completion {
+        position: at,
+        trigger: None,
+    });
+    assert!(
+        matches!(&members.items[..],[Entry::Completion{label,replace,..}] if label=="run(String)" && replace.expected=="run" && replace.insert=="run"),
+        "{:?}",
+        members.items
+    );
+    let errors = diagnostics();
+    assert!(
+        matches!(&errors.items[..],[Entry::Diagnostic{rule,..}] if rule=="java.argument.type"),
+        "{:?}",
+        errors.items
+    );
+    assert_eq!(facts.parses(), 3);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 3,
+        },
+        text: "interface Api { void run(Long id); }".into(),
+    }])
+    .unwrap();
+    assert!(diagnostics().items.is_empty());
+}
+
+#[test]
+#[ignore = "requires local authorized source snapshot"]
+fn user_service_draft() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let api = std::fs::read_to_string(
+        root.join("ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java"),
+    )
+    .unwrap();
+    let caller =
+        std::fs::read_to_string(root.join(
+            "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+        ))
+        .unwrap();
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(API, &api), saved(USE, &caller)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "id",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let pos = Position {
+        line: 107,
+        character: 42,
+    };
+    let old = query(Action::Hover(pos));
+    assert!(
+        matches!(&old.items[..],[Entry::Hover{source,signature,..}] if source.range.start.line==51&&signature=="selectUserById(Long)"),
+        "{:?}",
+        old.items
+    );
+    let change = api.replace(
+        "selectUserById(Long userId)",
+        "selectUserById(String userId)",
+    );
+    assert_ne!(api, change);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: change.into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    let page = query(Action::Diagnostics(Scope::File));
+    let lines = page
+        .items
+        .iter()
+        .filter_map(|i| {
+            if let Entry::Diagnostic { location, .. } = i {
+                Some(location.range.start.line)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [107, 225]);
+    let Entry::Diagnostic {
+        id,
+        location,
+        fix_ids,
+        ..
+    } = &page.items[0]
+    else {
+        panic!()
+    };
+    let fixes = query(Action::CodeActions {
+        diagnostic_id: id.clone(),
+        range: location.range,
+    });
+    let [
+        Entry::CodeAction {
+            id: fix_id, edits, ..
+        },
+    ] = &fixes.items[..]
+    else {
+        panic!("missing conversion")
+    };
+    assert!(fix_ids.contains(fix_id));
+    assert_eq!(
+        apply_edits(&caller, edits).unwrap(),
+        caller.replacen(
+            "selectUserById(userId)",
+            "selectUserById(java.lang.String.valueOf(userId))",
+            1
+        )
+    );
+    assert_eq!(facts.parses(), 3);
+}
+
+#[test]
+fn unresolved_and_ambiguous_members_are_not_type_errors() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, SRC)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let diagnostics = || {
+        e.run(
+            e.query(
+                "affected",
+                None,
+                Action::Diagnostics(Scope::Affected(vec![Document {
+                    uri: USE.into(),
+                    version: 1,
+                }])),
+                1,
+            ),
+            &c,
+        )
+    };
+    let missing = diagnostics();
+    assert_eq!(missing.status, Status::Partial);
+    assert!(missing.items.is_empty());
+    rt.apply(&[saved(
+        API,
+        "interface Api { void run(String x); void run(Long x); }",
+    )])
+    .unwrap();
+    assert!(diagnostics().items.is_empty());
+    let query = || {
+        e.query(
+            "members",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: position(SRC, SRC.find("run(").unwrap()).unwrap(),
+                trigger: Some('.'),
+            },
+            1,
+        )
+    };
+    let first = e.run(query(), &c);
+    assert_eq!(first.items.len(), 1);
+    let second = e.run(first.next.unwrap(), &c);
+    assert!(matches!(&second.items[..],[Entry::Completion{label,..}] if label=="run(Long)"));
+    let ticket = query();
+    c.cancel();
+    assert_eq!(e.run(ticket, &c).status, Status::Cancelled);
+}
+
+#[test]
+fn boxed_argument_mismatch_uses_resolved_types() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, &SRC.replace("Long id", "Integer id")),
+        saved(API, "interface Api {void run(Boolean b);}"),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let page = e.run(
+        e.query("project", None, Action::Diagnostics(Scope::Project), 20),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.items.len(), 1);
+}
+
+#[test]
+fn inherited_overload_and_shadowed_fields_do_not_mislead() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(API,"interface Base { void run(Long x); } interface Api extends Base { void run(String x); }"),saved(USE,SRC)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let query = |action| {
+        e.run(
+            e.query(
+                "s",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let a = query(Action::Diagnostics(Scope::File));
+    let text = "class C { Api api; void f(Other api){ api.ru } }";
+    rt.apply(&[saved(USE, text)]).unwrap();
+    let b = query(Action::Completion {
+        position: position(text, text.find("ru }").unwrap() + 2).unwrap(),
+        trigger: None,
+    });
+    assert_eq!((a.status, b.status), (Status::Partial, Status::Partial));
+    assert_eq!((a.items.len(), b.items.len()), (0, 0));
+    rt.apply(&[saved(
+        "file:///fixture/Other.java",
+        "class Other { public void rush(){} }",
+    )])
+    .unwrap();
+    let page = query(Action::Completion {
+        position: position(text, text.find("ru }").unwrap() + 2).unwrap(),
+        trigger: None,
+    });
+    assert!(matches!(&page.items[..],[Entry::Completion{label,..}] if label=="rush()"));
+}

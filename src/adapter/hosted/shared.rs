@@ -154,6 +154,9 @@ enum Section {
     Declarations,
 }
 impl Shared {
+    pub(super) fn spec(&self) -> &Analysis {
+        &self.analysis
+    }
     fn read<T: serde::de::DeserializeOwned>(
         &self,
         uri: &str,
