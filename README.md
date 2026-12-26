@@ -112,3 +112,5 @@ Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_wit
 `JavaFacts::install` 使用 Core 的 `install_elastic`。宿主指定的 `working_bytes` 是分析临时租约，仍需为所有活跃批次的编码结果留出独立预算。Java 先计数再按原版本 9 偏移直接写入共享输出，避免保留第二份完整字节数组。重开使用原有摘要、版本和权限校验。持久化仍需单个连续缓冲区及足够磁盘额度。宿主若批量租约不足，应释放已持有的结果并缩小批次重试，不能漏掉文件。
 
 Windows 定向验证可运行 `cargo test --locked --offline -j1 --all-features --test manifest dense_durable_structure -- --nocapture`。测试覆盖 3,001 个声明、每页 200 项、冷写、正常重开、尾部修改和撤权。显式租约不包含 Tree-sitter 内部堆、SQLite 及进程开销。工作区未绑定清单时旧路径仍按源码大小估算驻留费用。
+
+显式接收者的补全、悬停和签名提示可沿唯一可见的源码父类链查找 public 实例方法。具体泛型实参逐层替换，同签名优先子类，重载保留不同参数列表。遇到不可证明的覆盖方法、通配符、缺失父类或冲突时保留 Partial。此路径按层检查可见文件，不在会话中保留实例化类型。匿名类的自身调用、接口默认方法、复杂类型约束和完整重载推断仍有限制。

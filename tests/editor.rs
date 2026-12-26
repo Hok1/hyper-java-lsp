@@ -1194,3 +1194,202 @@ fn nested_dependency_members() {
         matches!(&query(Action::Hover(at("a.get"))).items[..],[Entry::Hover{source,..}] if source.document.uri==api)
     );
 }
+
+#[test]
+fn inherited_receiver_members() {
+    let src = "package app; import model.User; class Caller { User user; void f(Long id){ user.find(id); } }";
+    let base = "file:///fixture/Base.java";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE,src),
+        saved(API,"package model; public class User extends Audit { public String find(String key){return key;} }"),
+        saved("file:///fixture/Audit.java","package model; import repo.Base; public class Audit extends Base<Long> {}"),
+        saved(base,"package repo; public class Base<T> { public T find(T key){return key;} public String find(String key){return key;} private T find(Integer i){return null;} }"),
+        saved("file:///fixture/Other.java","package other; public class Base {public void find(Long id){} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let call = src.find("find(").unwrap();
+    let at = |n| position(src, call + n).unwrap();
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let completion = query(Action::Completion {
+        position: at(2),
+        trigger: None,
+    });
+    let labels: Vec<_> = completion
+        .items
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Completion {
+                label, type_name, ..
+            } => Some((label.as_str(), type_name.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("find(String)", Some("String")),
+            ("find(Long)", Some("Long"))
+        ]
+    );
+    let first = || {
+        e.run(
+            e.query(
+                "page",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: at(2),
+                    trigger: None,
+                },
+                1,
+            ),
+            &c,
+        )
+    };
+    let next = first().next.unwrap();
+    let second = e.run(first().next.unwrap(), &c);
+    assert!(matches!(&second.items[..],[Entry::Completion{label,..}] if label=="find(Long)"));
+    assert!(second.next.is_none());
+    let hover = query(Action::Hover(at(1)));
+    assert!(
+        matches!(&hover.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==base && signature=="find(Long)"),
+        "{:?}",
+        hover.items
+    );
+    let hints = query(Action::SignatureHelp(at(5)));
+    assert!(
+        matches!(&hints.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures.len()==2 && signatures[*active_signature]=="find(Long)")
+    );
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: base.into(),
+            version: 2,
+        },
+        text: "package repo; public class Base<T> { public T find(Integer key){return null;} }"
+            .into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&hover, &c), Err(Status::Stale));
+    assert!(query(Action::Hover(at(1))).items.is_empty());
+    assert!(query(Action::Diagnostics(Scope::File)).items.is_empty());
+    assert_eq!(e.run(next, &c).status, Status::Stale);
+    rt.apply(&[saved(API, "package model; class User extends Audit {}")])
+        .unwrap();
+    assert!(
+        query(Action::Completion {
+            position: at(2),
+            trigger: None
+        })
+        .items
+        .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "requires authorized RuoYi snapshot"]
+fn ruoyi_inherited_receiver_signature() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let caller =
+        read("ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java");
+    let user = read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java");
+    let base = read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/BaseEntity.java");
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, &caller),
+        saved(API, &user),
+        saved("file:///fixture/BaseEntity.java", &base),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let mut lines = Vec::new();
+    for name in ["setCreateBy", "setUpdateBy"] {
+        for (offset, _) in caller.match_indices(&format!("user.{name}(")) {
+            let pos = position(&caller, offset + 6 + name.len()).unwrap();
+            lines.push(pos.line);
+            let page = editor.run(
+                editor.query(
+                    "signature",
+                    Some(Document {
+                        uri: USE.into(),
+                        version: 1,
+                    }),
+                    Action::SignatureHelp(pos),
+                    20,
+                ),
+                &Cancellation::default(),
+            );
+            assert!(
+                matches!(&page.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&[format!("{name}(String)")]),
+                "{:?}",
+                page.items
+            );
+        }
+    }
+    assert_eq!(lines, vec![140, 169, 199, 213]);
+}
+
+#[test]
+fn intermediate_override_and_generic_delegation() {
+    let src = "package model; class Caller { User user; Child<Long> child; void f(Id id, Long n){ user.find(id); child.find(n); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE,src),
+        saved(API,"package model; class User extends Audit {} class Id {} class Child<T> extends Mid<T> {} class Mid<U> extends Base<U> {}"),
+        saved("file:///fixture/Audit.java","package model; class Audit extends Base<Id> { public Id find(Id id){return id;} }"),
+        saved("file:///fixture/Base.java","package model; class Base<T> { public T find(T t){return t;} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let hover = |name: &str| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Hover(position(src, src.find(name).unwrap()).unwrap()),
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let page = hover("find(id)");
+    assert!(!page.items.iter().any(|entry|matches!(entry,Entry::Hover{source,..} if source.document.uri.ends_with("/Base.java"))),"{:?}",page.items);
+    let page = hover("find(n)");
+    assert!(
+        matches!(&page.items[..],[Entry::Hover{source,signature,..}] if source.document.uri.ends_with("/Base.java") && signature=="find(Long)"),
+        "{:?}",
+        page.items
+    );
+}

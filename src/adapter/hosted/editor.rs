@@ -25,6 +25,34 @@ fn span(s: &Site) -> Range {
 fn signature(s: &Site) -> String {
     format!("{}({})", s.name, s.args.join(","))
 }
+#[derive(Default)]
+struct Ancestors {
+    root_count: usize,
+    unresolved: std::collections::BTreeSet<String>,
+    next: Option<String>,
+    hidden: std::collections::HashSet<String>,
+}
+fn same_package(caller: &Unit, owner: &str) -> bool {
+    let base = owner.split('<').next().unwrap();
+    caller.top_level.iter().any(|(idx, _)| {
+        caller.sites[*idx].owner.rsplit_once('.').map(|x| x.0) == base.rsplit_once('.').map(|x| x.0)
+    })
+}
+impl Ancestors {
+    fn observe(&mut self, owner: &str, target: &Unit, caller: &Unit) {
+        for &(idx, public) in &target.top_level {
+            let site = &target.sites[idx];
+            if site.kind == "class" && site.owner.as_ref() == owner {
+                self.root_count += 1;
+                if !target.syntax_gap && (public || same_package(caller, owner)) {
+                    self.next = target.base.get(owner).cloned();
+                }
+            }
+        }
+    }
+}
+type VisitMember<'a> = dyn FnMut(&Site, Location, Option<String>) -> bool + 'a;
+
 impl EditorProvider for JavaProvider {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -135,45 +163,135 @@ impl EditorProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let unit = shared.unit(h, &q.session_id, uri, c).map_err(status)?;
-            let members = |owner: &str, path: &str, version: i64| -> Outcome<Unit> {
-                if let Some((base, _)) = owner.split_once('<') {
-                    let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
-                    let Some(&(index, public)) = target
+            let members =
+                |owner: &str, path: &str, version: i64, chain: &mut Ancestors| -> Outcome<Unit> {
+                    if let Some((base, _)) = owner.split_once('<') {
+                        let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                        let Some(&(index, public)) = target
+                            .top_level
+                            .iter()
+                            .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
+                        else {
+                            return Ok(Unit::default());
+                        };
+                        if !public && !same_package(&unit, base) {
+                            return Ok(Unit::default());
+                        }
+                        let mut declaration = target.sites[index].clone();
+                        declaration.owner = owner.into();
+                        let superclass = target.base.get(base).cloned();
+                        drop(target);
+                        let doc = hyper_lsp_core::Document {
+                            uri: path.into(),
+                            version,
+                        };
+                        let file = shared
+                            .declarations(h, &q.session_id, doc, c)
+                            .map_err(status)?;
+                        let Some(mut specialized) =
+                            file.specialized(owner, superclass.as_deref(), &mut chain.unresolved)
+                        else {
+                            return Ok(Unit::default());
+                        };
+                        specialized
+                            .top_level
+                            .push((specialized.sites.len(), public));
+                        specialized.sites.push(declaration);
+                        Ok(specialized)
+                    } else {
+                        shared.unit(h, &q.session_id, path, c).map_err(status)
+                    }
+                };
+            // Follow only unambiguous class edges. Decode one parent at a time,
+            // and stream matches into the caller's existing page or overload list.
+            let inherited = |mut chain: Ancestors,
+                             root: &str,
+                             prefix: &str,
+                             emit: &mut VisitMember<'_>|
+             -> Outcome<()> {
+                // The syntax extractor associates anonymous bodies with their
+                // lexical owner. Never infer a parent for unproven self calls.
+                if chain.root_count != 1
+                    || unit
                         .top_level
                         .iter()
-                        .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
-                    else {
-                        return Ok(Unit::default());
-                    };
-                    if !public
-                        && !unit.top_level.iter().any(|(i, _)| {
-                            unit.sites[*i].owner.rsplit_once('.').map(|x| x.0)
-                                == base.rsplit_once('.').map(|x| x.0)
-                        })
-                    {
-                        return Ok(Unit::default());
-                    }
-                    let mut declaration = target.sites[index].clone();
-                    declaration.owner = owner.into();
-                    drop(target);
-                    let doc = hyper_lsp_core::Document {
-                        uri: path.into(),
-                        version,
-                    };
-                    let file = shared
-                        .declarations(h, &q.session_id, doc, c)
-                        .map_err(status)?;
-                    let Some(mut specialized) = file.specialized(owner) else {
-                        return Ok(Unit::default());
-                    };
-                    specialized
-                        .top_level
-                        .push((specialized.sites.len(), public));
-                    specialized.sites.push(declaration);
-                    Ok(specialized)
-                } else {
-                    shared.unit(h, &q.session_id, path, c).map_err(status)
+                        .any(|(i, _)| unit.sites[*i].owner.as_ref() == root)
+                {
+                    return Ok(());
                 }
+                let mut seen =
+                    std::collections::HashSet::from([root.split('<').next().unwrap().to_owned()]);
+                while let Some(owner) = chain.next.take() {
+                    let base = owner.split('<').next().unwrap();
+                    if !seen.insert(base.to_owned()) {
+                        break;
+                    }
+                    let mut found = None;
+                    for path in paths
+                        .iter()
+                        .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
+                    {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        let source = h.read(&q.session_id, path).map_err(status)?;
+                        if !source.text.contains(receiver_name(base)) {
+                            continue;
+                        }
+                        let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                        for &(i, public) in &target.top_level {
+                            let ty = &target.sites[i];
+                            if ty.owner.as_ref() != base {
+                                continue;
+                            }
+                            if found.is_some()
+                                || target.syntax_gap
+                                || ty.kind != "class"
+                                || (!public && !same_package(&unit, base))
+                            {
+                                return Ok(());
+                            }
+                            found = Some(hyper_lsp_core::Document {
+                                uri: path.clone(),
+                                version: source.version,
+                            });
+                            chain.next = target.base.get(base).cloned();
+                        }
+                    }
+                    let Some(doc) = found else { break };
+                    let file = shared
+                        .declarations(h, &q.session_id, doc.clone(), c)
+                        .map_err(status)?;
+                    let mut incomplete = std::collections::BTreeSet::new();
+                    let Some(projected) =
+                        file.specialized(&owner, chain.next.as_deref(), &mut incomplete)
+                    else {
+                        break;
+                    };
+                    chain.next = projected.base.get(&owner).cloned();
+                    drop(file);
+                    for (i, method) in projected.sites.iter().enumerate() {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        if method.name.starts_with(prefix)
+                            && !chain.unresolved.contains(&method.name)
+                            && chain.hidden.insert(signature(method))
+                            && !emit(
+                                method,
+                                Location {
+                                    document: doc.clone(),
+                                    range: span(method),
+                                },
+                                projected.type_at(i).cloned(),
+                            )
+                        {
+                            return Ok(());
+                        }
+                    }
+                    chain.unresolved.extend(incomplete);
+                }
+                Ok(())
             };
             if let Action::Completion { position, .. } = q.action {
                 let offset = byte_offset(&snap.text, position).map_err(status)?;
@@ -264,6 +382,34 @@ impl EditorProvider for JavaProvider {
                     }
                 };
                 let owner = owner.as_ref();
+                let mut chain = Ancestors::default();
+                let mut emit = |m: &Site, location: Location, type_name: Option<String>| {
+                    if skip > 0 {
+                        skip -= 1;
+                        return true;
+                    }
+                    if out.items.len() == q.limit {
+                        out.next_cursor = Some((start + q.limit).to_string());
+                        return false;
+                    }
+                    let path = &location.document.uri;
+                    let label = signature(m);
+                    out.items.push(Entry::Completion {
+                        id: format!("{path}#{owner}.{label}"),
+                        qualified_name: format!("{owner}.{}", m.name),
+                        kind: "method".into(),
+                        type_name,
+                        sort_key: label.clone(),
+                        label,
+                        replace: Edit {
+                            range,
+                            expected: snap.text[left.len()..end].to_owned(),
+                            insert: m.name.clone(),
+                        },
+                        imports: Vec::new(),
+                    });
+                    true
+                };
                 for path in paths
                     .iter()
                     .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
@@ -275,38 +421,31 @@ impl EditorProvider for JavaProvider {
                     if !source.text.contains(receiver_name(owner)) {
                         continue;
                     }
-                    let target = members(owner, path, source.version)?;
+                    let target = members(owner, path, source.version, &mut chain)?;
+                    chain.observe(owner, &target, &unit);
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
                             && m.kind == "method"
                             && m.owner.as_ref() == owner
                             && m.name.starts_with(prefix)
                     }) {
-                        if skip > 0 {
-                            skip -= 1;
-                            continue;
-                        }
-                        if out.items.len() == q.limit {
-                            out.next_cursor = Some((start + q.limit).to_string());
+                        chain.hidden.insert(signature(m));
+                        if !emit(
+                            m,
+                            Location {
+                                document: hyper_lsp_core::Document {
+                                    uri: path.clone(),
+                                    version: source.version,
+                                },
+                                range: span(m),
+                            },
+                            target.type_at(i).cloned(),
+                        ) {
                             return Ok(out);
                         }
-                        let label = signature(m);
-                        out.items.push(Entry::Completion {
-                            id: format!("{path}#{owner}.{label}"),
-                            qualified_name: format!("{owner}.{}", m.name),
-                            kind: "method".into(),
-                            type_name: target.type_at(i).cloned(),
-                            sort_key: label.clone(),
-                            label,
-                            replace: Edit {
-                                range,
-                                expected: snap.text[left.len()..end].to_owned(),
-                                insert: m.name.clone(),
-                            },
-                            imports: Vec::new(),
-                        });
                     }
                 }
+                inherited(chain, owner, prefix, &mut emit)?;
                 return Ok(out);
             }
             let calls = unit.sites.iter().filter(|s| s.kind == "method" && s.call);
@@ -360,6 +499,7 @@ impl EditorProvider for JavaProvider {
                 _ => None,
             };
             let mut owners = 0;
+            let mut ancestors = Ancestors::default();
             let mut matches = vec![Vec::new(); selected.len()];
             for path in paths
                 .iter()
@@ -383,6 +523,7 @@ impl EditorProvider for JavaProvider {
                         parent.map_or(call.owner.as_ref(), String::as_str),
                         path,
                         source.version,
+                        &mut ancestors,
                     )?
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?
@@ -399,6 +540,11 @@ impl EditorProvider for JavaProvider {
                         continue;
                     }
                     let owner = parent.map_or(call.owner.as_ref(), String::as_str);
+                    if parent.is_none()
+                        && matches!(q.action, Action::Hover(_) | Action::SignatureHelp(_))
+                    {
+                        ancestors.observe(owner, &target, &unit);
+                    }
                     if parent.is_some() {
                         let Some(&(_, public)) = target.top_level.iter().find(|(i, _)| {
                             target.sites[*i].owner.as_ref() == owner
@@ -441,6 +587,26 @@ impl EditorProvider for JavaProvider {
             }
             if parent.is_some() && owners != 1 {
                 return Ok(out);
+            }
+            if parent.is_none()
+                && let [call] = selected.as_slice()
+                && matches!(q.action, Action::Hover(_) | Action::SignatureHelp(_))
+            {
+                let list = &mut matches[0];
+                ancestors
+                    .hidden
+                    .extend(list.iter().map(|(m, _)| signature(m)));
+                inherited(
+                    ancestors,
+                    &call.owner,
+                    &call.name,
+                    &mut |method, location, _| {
+                        if method.name == call.name {
+                            list.push((method.clone(), location));
+                        }
+                        true
+                    },
+                )?;
             }
             let diagnostics = matches!(
                 q.action,
