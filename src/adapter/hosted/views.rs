@@ -433,6 +433,52 @@ impl File {
         self
     }
 
+    // A diagnostic needs stronger evidence than a completion. Inspect every
+    // declaration before filtering out inaccessible or generic overloads.
+    pub(super) fn bound_arguments(&self, receiver: &str, name: &str) -> Option<Box<[String]>> {
+        let (base, args) = applied(receiver)?;
+        if self.unreliable || args.is_empty() || args.iter().any(|ty| ty.contains('?')) {
+            return None;
+        }
+        let (i, owner) = self.rows.iter().enumerate().find(|(_, row)| {
+            row.parent_id.is_none()
+                && matches!(row.kind.as_str(), "class" | "interface")
+                && self.qualify(&row.name).trim_start_matches('.') == base
+        })?;
+        let vars = self.vars.get(&i)?;
+        if vars.len() != args.len()
+            || self.bounds.contains_key(&i)
+            || vars.iter().any(|v| v.starts_with('@'))
+        {
+            return None;
+        }
+        let mut declarations = self.rows.iter().enumerate().filter(|(_, row)| {
+            row.parent_id.as_ref() == Some(&owner.symbol_id)
+                && row.kind == "method"
+                && row.name == name
+        });
+        let (idx, method) = declarations.next()?;
+        if declarations.next().is_some()
+            || !self.eligible.contains(&idx)
+            || self.vars.contains_key(&idx)
+        {
+            return None;
+        }
+        Some(
+            method
+                .parameter_types
+                .as_ref()?
+                .iter()
+                .map(|ty| {
+                    // Other parameter types are deliberately left to broader resolution.
+                    vars.iter()
+                        .position(|v| Some(v) == ty.as_ref())
+                        .map_or_else(|| "?".to_owned(), |n| args[n].to_owned())
+                })
+                .collect(),
+        )
+    }
+
     // Build a query-local method projection, never write instantiated types
     // back into the shared declaration or source facts.
     pub(super) fn specialized(

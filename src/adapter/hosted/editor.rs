@@ -465,7 +465,18 @@ impl EditorProvider for JavaProvider {
                 inherited(chain, owner, prefix, &mut emit)?;
                 return Ok(out);
             }
-            let calls = unit.sites.iter().filter(|s| s.kind == "method" && s.call);
+            let diagnostics = matches!(
+                q.action,
+                Action::Diagnostics(_) | Action::CodeActions { .. }
+            );
+            // The owner stored for a chain is its initial receiver. That type
+            // cannot establish what a later invocation accepts.
+            let calls = unit.sites.iter().enumerate().filter_map(|(i, site)| {
+                (site.kind == "method"
+                    && site.call
+                    && !(diagnostics && unit.chains.contains_key(&i)))
+                .then_some(site)
+            });
             let mut active = None;
             let selected = match q.action {
                 Action::SignatureHelp(pos) => {
@@ -515,6 +526,11 @@ impl EditorProvider for JavaProvider {
                 }
                 _ => None,
             };
+            let mut generic_owners: std::collections::HashMap<&str, usize> = selected
+                .iter()
+                .filter(|_| diagnostics)
+                .filter_map(|call| call.owner.split_once('<').map(|(base, _)| (base, 0)))
+                .collect();
             let mut owners = 0;
             let mut ancestors = Ancestors::default();
             let mut matches = vec![Vec::new(); selected.len()];
@@ -545,14 +561,67 @@ impl EditorProvider for JavaProvider {
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?
                 };
+                let mut declarations = None;
+                if !generic_owners.is_empty() {
+                    for &(idx, _) in &target.top_level {
+                        if let Some(n) = generic_owners.get_mut(target.sites[idx].owner.as_ref()) {
+                            *n += 1;
+                        }
+                    }
+                }
                 for (call, list) in selected.iter().zip(&mut matches) {
-                    if matches!(
-                        q.action,
-                        Action::Diagnostics(_) | Action::CodeActions { .. }
-                    ) && (target.syntax_gap
-                        || unit.syntax_gap
-                        || target.base.contains_key(call.owner.as_ref())
-                        || target.parents.contains_key(call.owner.as_ref()))
+                    if diagnostics && let Some((base, _)) = call.owner.split_once('<') {
+                        if target.syntax_gap
+                            || unit.syntax_gap
+                            || target.base.contains_key(base)
+                            || target.parents.contains_key(base)
+                            || !target.top_level.iter().any(|&(i, public)| {
+                                target.sites[i].owner.as_ref() == base
+                                    && (public || same_package(&unit, base))
+                            })
+                        {
+                            continue;
+                        }
+                        let doc = hyper_lsp_core::Document {
+                            uri: path.clone(),
+                            version: source.version,
+                        };
+                        if declarations.is_none() {
+                            declarations = Some(
+                                shared
+                                    .declarations(h, &q.session_id, doc.clone(), c)
+                                    .map_err(status)?,
+                            );
+                        }
+                        let Some(args) = declarations
+                            .as_ref()
+                            .and_then(|file| file.bound_arguments(&call.owner, &call.name))
+                        else {
+                            continue;
+                        };
+                        if let Some(method) = target.sites.iter().find(|m| {
+                            !m.call
+                                && m.kind == "method"
+                                && m.owner.as_ref() == base
+                                && m.name == call.name
+                        }) {
+                            let mut projected = method.clone();
+                            projected.args = args;
+                            list.push((
+                                projected,
+                                Location {
+                                    document: doc,
+                                    range: span(method),
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    if diagnostics
+                        && (target.syntax_gap
+                            || unit.syntax_gap
+                            || target.base.contains_key(call.owner.as_ref())
+                            || target.parents.contains_key(call.owner.as_ref()))
                     {
                         continue;
                     }
@@ -625,10 +694,6 @@ impl EditorProvider for JavaProvider {
                     },
                 )?;
             }
-            let diagnostics = matches!(
-                q.action,
-                Action::Diagnostics(_) | Action::CodeActions { .. }
-            );
             for (call, list, ordinal) in
                 selected.into_iter().zip(&matches).flat_map(|(call, list)| {
                     let n = if diagnostics { call.args.len() } else { 1 };
@@ -687,6 +752,11 @@ impl EditorProvider for JavaProvider {
                         let [(method, location)] = list.as_slice() else {
                             continue;
                         };
+                        if let Some((base, _)) = call.owner.split_once('<')
+                            && generic_owners.get(base) != Some(&1)
+                        {
+                            continue;
+                        }
                         if method.args.len() != call.args.len() {
                             continue;
                         }
@@ -694,23 +764,26 @@ impl EditorProvider for JavaProvider {
                         if expected == actual || !final_scalar(expected) || !final_scalar(actual) {
                             continue;
                         }
-                        // A type parameter can hide even a java.lang final class.
-                        if shared
-                            .declarations(h, &q.session_id, location.document.clone(), c)
-                            .map_err(status)?
-                            .shadows_scalar(expected, location.range.start)
+                        // Generic arguments are named in the caller. Check both
+                        // scopes before recommending a java.lang conversion.
+                        let caller = shared
+                            .declarations(
+                                h,
+                                &q.session_id,
+                                hyper_lsp_core::Document {
+                                    uri: uri.into(),
+                                    version: snap.version,
+                                },
+                                c,
+                            )
+                            .map_err(status)?;
+                        if caller.shadows_scalar(actual, span(call).start)
+                            || (call.owner.contains('<')
+                                && caller.shadows_scalar(expected, span(call).start))
                             || shared
-                                .declarations(
-                                    h,
-                                    &q.session_id,
-                                    hyper_lsp_core::Document {
-                                        uri: uri.into(),
-                                        version: snap.version,
-                                    },
-                                    c,
-                                )
+                                .declarations(h, &q.session_id, location.document.clone(), c)
                                 .map_err(status)?
-                                .shadows_scalar(actual, span(call).start)
+                                .shadows_scalar(expected, location.range.start)
                         {
                             continue;
                         }
