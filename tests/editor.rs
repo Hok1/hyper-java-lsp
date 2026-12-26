@@ -1250,23 +1250,25 @@ fn inherited_receiver_members() {
             ("find(Long)", Some("Long"))
         ]
     );
-    let first = e.run(
-        e.query(
-            "page",
-            Some(Document {
-                uri: USE.into(),
-                version: 1,
-            }),
-            Action::Completion {
-                position: at(2),
-                trigger: None,
-            },
-            1,
-        ),
-        &c,
-    );
-    let next = first.next.unwrap();
-    let second = e.run(next.clone(), &c);
+    let first = || {
+        e.run(
+            e.query(
+                "page",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: at(2),
+                    trigger: None,
+                },
+                1,
+            ),
+            &c,
+        )
+    };
+    let next = first().next.unwrap();
+    let second = e.run(first().next.unwrap(), &c);
     assert!(matches!(&second.items[..],[Entry::Completion{label,..}] if label=="find(Long)"));
     assert!(second.next.is_none());
     let hover = query(Action::Hover(at(1)));
