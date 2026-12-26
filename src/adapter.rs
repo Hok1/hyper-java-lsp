@@ -568,14 +568,18 @@ impl Provider {
                 .filter(|_| r["operation"] == "definition");
             let mut beans = Vec::new();
             let from_xml = r["document"]["uri"].as_str().unwrap().ends_with(".xml");
-            let xml_link = matches!(hit.kind, "sql" | "resultMap");
+            let nested_select = from_xml && hit.kind == "statement" && hit.call;
+            let xml_link = matches!(hit.kind, "sql" | "resultMap") || nested_select;
             let to_xml = xml_link
                 || !from_xml
                     && !hit.call
                     && r["operation"] == "definition"
                     && self.files.keys().filter(|u| u.ends_with(".xml")).any(|u| {
                         current(u).unwrap().sites.iter().any(|x| {
-                            x.kind == "statement" && x.owner == hit.owner && x.name == hit.name
+                            x.kind == "statement"
+                                && !x.call
+                                && x.owner == hit.owner
+                                && x.name == hit.name
                         })
                     });
             for (uri, f) in visible() {
@@ -640,6 +644,10 @@ impl Provider {
                                 })
                         }
                     };
+                    if nested_select && !x.call && f.xml_selects.binary_search(&site_index).is_err()
+                    {
+                        continue;
+                    }
                     let eligible = if r["operation"] == "references" {
                         x.call || r["includeDeclaration"] == true
                     } else {

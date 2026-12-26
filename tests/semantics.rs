@@ -438,3 +438,24 @@ fn mall_nested_selects() {
         check(&docs, "Dao.xml", name, "Dao.xml", line);
     }
 }
+
+#[test]
+fn nested_select_draft_is_private() {
+    let caller = r#"<mapper namespace="p.Dao"><resultMap id="items" type="p.Row"><collection property="items" select="p.Other.rows"/></resultMap></mapper>"#;
+    let docs = json!({"Dao.xml":caller, "Other.xml":r#"<mapper namespace="p.Other"><select id="rows"/></mapper>"#});
+    let mut p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let target = "file:///src/Other.xml";
+    let request = |session: &str| json!({"contract":"H1","workspaceId":"W","revision":1,"sessionId":session,"requestId":"r","operation":"definition","document":{"uri":"file:///src/Dao.xml","version":1},"position":{"line":0,"character":caller.find("rows").unwrap()}});
+    assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
+    p.change(
+        "A",
+        target,
+        2,
+        r#"<mapper namespace="p.Other"><select id="renamed"/></mapper>"#,
+    )
+    .unwrap();
+    assert_eq!(p.query(&request("A"))["items"], json!([]));
+    assert_eq!(p.query(&request("B"))["items"][0]["uri"], target);
+    p.close("A", target);
+    assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
+}

@@ -30,6 +30,12 @@ pub(super) fn mapper(s: &str) -> Unit {
         }
         let line = lines.partition_point(|&i| i <= byte) - 1;
         let col = s[lines[line]..byte].encode_utf16().count();
+        let kind = if kind == "select" {
+            unit.xml_selects.push(unit.sites.len());
+            "statement"
+        } else {
+            kind
+        };
         unit.sites.push(Site {
             kind,
             name: name.into(),
@@ -82,7 +88,13 @@ pub(super) fn mapper(s: &str) -> Unit {
                 _ => {}
             }
             let (kind, call) = match (n.tag_name().name(), attr.name()) {
-                ("select" | "update" | "delete" | "insert", "id") if n.parent() == Some(root) => {
+                ("collection" | "association", "select")
+                    if !value.is_empty() && !value.contains("${") =>
+                {
+                    ("statement", true)
+                }
+                ("select", "id") if n.parent() == Some(root) => ("select", false),
+                ("update" | "delete" | "insert", "id") if n.parent() == Some(root) => {
                     ("statement", false)
                 }
                 ("sql", "id") => ("sql", false),
