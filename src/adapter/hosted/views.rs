@@ -257,7 +257,10 @@ pub(super) fn from_tree(
 impl JavaProvider {
     fn file(&self, doc: Document, text: &str, c: &Cancellation) -> Result<File, Status> {
         if let Some(shared) = &self.shared {
-            return shared.declarations(doc, c).map_err(super::status);
+            match shared.declarations(doc.clone(), c) {
+                Err(hyper_lsp_core::Error::Missing) if self.manifest_required => {}
+                other => return other.map_err(super::status),
+            }
         }
         parse(doc, text, c)
     }
@@ -312,11 +315,10 @@ impl HostedProvider for JavaProvider {
         if !s.document.uri.ends_with(".java") {
             return Err(Status::Unsupported);
         }
-        let mut paths: BTreeSet<_> = h
-            .list()
-            .into_iter()
-            .filter(|u| u.ends_with(".java"))
-            .collect();
+        let (paths, manifest) =
+            super::inventory(h, &s.session_id, s.revision, c, self.manifest_required)
+                .map_err(super::status)?;
+        let mut paths: BTreeSet<_> = paths.into_iter().filter(|u| u.ends_with(".java")).collect();
         let epoch = {
             let edits = rt.edits.lock().map_err(|_| Status::Error)?;
             if let Some(extra) = edits.uris.get(&s.session_id) {
@@ -324,7 +326,6 @@ impl HostedProvider for JavaProvider {
             }
             edits.epoch
         };
-        paths.insert(s.document.uri.clone());
         // Read the origin first. Only methods with a matching name can
         // participate in either direction, but keep all nominal type edges.
         paths.remove(&s.document.uri);
@@ -357,7 +358,9 @@ impl HostedProvider for JavaProvider {
             }
             file.retain_related(&names);
             files.push(file);
-            snapshots.push(snap);
+            if !manifest {
+                snapshots.push(snap);
+            }
         }
         let result = links(&files, q, c)?;
         for (file, snapshot) in files.iter().zip(snapshots) {
@@ -371,6 +374,9 @@ impl HostedProvider for JavaProvider {
             ) {
                 return Err(Status::Stale);
             }
+        }
+        if h.revision() != s.revision {
+            return Err(Status::Stale);
         }
         if rt.edits.lock().map_err(|_| Status::Error)?.epoch != epoch {
             return Err(Status::Stale);

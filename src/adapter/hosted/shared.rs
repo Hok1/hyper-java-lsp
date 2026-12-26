@@ -133,9 +133,22 @@ impl JavaFacts {
     pub fn parses(&self) -> usize {
         self.parses.load(Ordering::Relaxed)
     }
+    /// Bind a complete authorized inventory for exactly one session revision.
+    pub fn provider_with_files(
+        &self,
+        session: Arc<Session>,
+        files: Arc<dyn hyper_lsp_core::shared::WorkspaceFiles>,
+    ) -> JavaProvider {
+        let bound = session.handle_with_files(files);
+        let mut p = self.provider(session);
+        p.host = bound.host;
+        p.manifest_required = true;
+        p
+    }
     pub fn provider(&self, session: Arc<Session>) -> JavaProvider {
         let mut p = JavaProvider::new(&session.handle().workspace, session.clone());
         p.shared = Some(Shared {
+            parses: self.parses.clone(),
             generation: super::generation(),
             session,
             analysis: self.analysis.clone(),
@@ -144,6 +157,7 @@ impl JavaFacts {
     }
 }
 pub(super) struct Shared {
+    parses: Arc<AtomicUsize>,
     pub(super) generation: u64,
     session: Arc<Session>,
     analysis: Analysis,
@@ -190,6 +204,25 @@ impl Shared {
             routes: self.read(uri, c, Section::Routes)?,
             ..Unit::default()
         })
+    }
+    // Session::view requires residency. For a nonresident authorized snapshot
+    // decode just this unit without applying Saved or creating a second index.
+    pub(super) fn authorized_unit(&self, uri: &str, text: &str, c: &Cancellation) -> Result<Unit> {
+        match self.unit(uri, c) {
+            Err(Error::Missing) => {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let mut parser = tree_sitter::Parser::new();
+                parser
+                    .set_language(&tree_sitter_java::LANGUAGE.into())
+                    .map_err(|_| Error::Invalid)?;
+                self.parses.fetch_add(1, Ordering::Relaxed);
+                let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
+                Ok(crate::java::from_tree(&tree, text))
+            }
+            result => result,
+        }
     }
     pub(super) fn unit(&self, uri: &str, c: &Cancellation) -> Result<Unit> {
         self.read(uri, c, Section::Unit)

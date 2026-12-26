@@ -60,7 +60,9 @@ impl EditorProvider for JavaProvider {
         if q.workspace_id != self.workspace || q.revision != h.revision() {
             return Err(Status::Stale);
         }
-        let mut paths = h.list();
+        let (mut paths, _) =
+            super::inventory(h, &q.session_id, q.revision, c, self.manifest_required)
+                .map_err(status)?;
         paths.sort();
         paths.dedup();
         let mut modules = maven::Modules::default();
@@ -108,7 +110,7 @@ impl EditorProvider for JavaProvider {
             if version.is_some_and(|v| v != snap.version) {
                 return Err(Status::Stale);
             }
-            let unit = shared.unit(uri, c).map_err(status)?;
+            let unit = shared.authorized_unit(uri, &snap.text, c).map_err(status)?;
             if let Action::Completion { position, .. } = q.action {
                 let offset = byte_offset(&snap.text, position).map_err(status)?;
                 let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
@@ -142,7 +144,9 @@ impl EditorProvider for JavaProvider {
                         if !source.text.contains(prefix) {
                             continue;
                         }
-                        let target = shared.unit(path, c).map_err(status)?;
+                        let target = shared
+                            .authorized_unit(path, &source.text, c)
+                            .map_err(status)?;
                         for &(index, public) in &target.top_level {
                             let ty = target.sites.get(index).ok_or(Status::Error)?;
                             if !ty.name.starts_with(prefix) {
@@ -205,15 +209,16 @@ impl EditorProvider for JavaProvider {
                     if c.cancelled() {
                         return Err(Status::Cancelled);
                     }
-                    if !h
-                        .read(&q.session_id, path)
-                        .map_err(status)?
+                    let source = h.read(&q.session_id, path).map_err(status)?;
+                    if !source
                         .text
                         .contains(owner.rsplit('.').next().unwrap_or_default())
                     {
                         continue;
                     }
-                    let target = shared.unit(path, c).map_err(status)?;
+                    let target = shared
+                        .authorized_unit(path, &source.text, c)
+                        .map_err(status)?;
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
                             && m.kind == "method"
@@ -287,7 +292,9 @@ impl EditorProvider for JavaProvider {
                 }) {
                     continue;
                 }
-                let target = shared.unit(path, c).map_err(status)?;
+                let target = shared
+                    .authorized_unit(path, &source.text, c)
+                    .map_err(status)?;
                 for (call, list) in selected.iter().zip(&mut matches) {
                     if matches!(
                         q.action,

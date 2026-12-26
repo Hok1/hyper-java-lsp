@@ -83,6 +83,12 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 
 ### Java editor.v1 首批源代码能力
 
-锁定 Core a66bcd7daee1aa2dc453b13e039af6b30d06cda8。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
+锁定 Core 85f05885b9bb92b69bb38e1eded13e5d3ec0b6fb。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
 
 支持显式源码成员补全、简单调用参数签名、唯一声明悬停、单参数互不兼容的常见 Java 最终引用类型诊断和用户选择的字符串转换建议。仅对简单标识符提供转换，null 会转为字符串 "null"。Java 不直接写文件。未完成的成员访问使用临时语法探测。宿主尚未提供完整清单时，当前可见源文件不能代表项目完整覆盖。此阶段返回 Partial，不应将空列表解释为零问题。对可见源码中的顶层类型提供补全和同文档导入，名称冲突时使用全限定名。Java 私有提取版本 4 会重建旧事实。外部依赖、继承重载、复杂表达式和格式化仍需后续覆盖。
+
+### C2 授权工作区
+
+Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_with_files(session.clone(), files.clone());`，再调用 `p.attach(workspace, serde_json::Value::Null, working_bytes)?`。H1、Hosted 和 Editor 共用此绑定。files 实现 Core WorkspaceFiles，按 URI 严格递增枚举，限制 read 的授权范围，快照过期时 current 返回 false。跨页保持绑定，编辑或撤权后通过 Runtime 同步并重新绑定。普通 new 和 provider 仍只适用于驻留输入。
+
+清单遍历失败直接报错。驻留文件使用 Core 事实，非驻留文件按授权文本临时解析，不用 Saved 改写会话。跨文件 H1 单次请求仍保留解码后的语义单元，翻页可能重新解析。资源验收需另测 Desktop 进程树。复验用 `cargo test --locked --test manifest`。

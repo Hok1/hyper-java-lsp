@@ -23,6 +23,7 @@ fn status(e: Error) -> Status {
     }
 }
 pub struct JavaProvider {
+    manifest_required: bool,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -32,6 +33,7 @@ impl JavaProvider {
     pub fn new(workspace: &str, host: Arc<dyn HostServices>) -> Self {
         Self {
             workspace: workspace.into(),
+            manifest_required: false,
             shared: None,
             host,
             handles: Mutex::default(),
@@ -142,16 +144,17 @@ impl JavaProvider {
         let mut inputs = BTreeMap::new();
         #[cfg(test)]
         let input_timer = crate::route_probe::start("inputs");
-        let mut paths: std::collections::BTreeSet<_> = if local {
-            Default::default()
+        let (uris, manifest) = if local {
+            (Vec::new(), self.manifest_required)
         } else {
-            h.list().into_iter().collect()
+            inventory(h, &r.session_id, r.revision, c, self.manifest_required)?
         };
+        let mut paths: std::collections::BTreeSet<_> = uris.into_iter().collect();
         // Preserve the attachment's serial working allowance. Only the legacy
         // path retains decoded units across requests.
         let mut retained = runtime.cache.lock().map_err(|_| Error::Unavailable)?;
         let mut transient = None;
-        let cache = if self.shared.is_some() {
+        let cache = if manifest || self.shared.is_some() {
             &mut transient
         } else {
             &mut *retained
@@ -171,6 +174,11 @@ impl JavaProvider {
         if let Some(d) = &r.document {
             paths.insert(d.uri.clone());
         }
+        let streamed = if manifest {
+            std::mem::take(&mut paths)
+        } else {
+            Default::default()
+        };
         for uri in paths {
             if c.cancelled() {
                 return Err(Error::Cancelled);
@@ -192,7 +200,8 @@ impl JavaProvider {
         }
         #[cfg(test)]
         drop(input_timer);
-        if let Some(d) = &r.document
+        if !manifest
+            && let Some(d) = &r.document
             && inputs.get(&d.uri).ok_or(Error::Missing)?.version != d.version
         {
             return Err(Error::Stale);
@@ -204,10 +213,13 @@ impl JavaProvider {
             .is_some_and(|old| old.route_only == route_only && old.matches(r, &inputs))
         {
             // Never accept a cursor from a discarded cache, even at the same disk revision.
-            let generation = self
-                .shared
-                .as_ref()
-                .map_or_else(generation, |s| s.generation);
+            let generation = if manifest {
+                runtime.generation
+            } else {
+                self.shared
+                    .as_ref()
+                    .map_or_else(generation, |s| s.generation)
+            };
             // Keep only units whose URI and immutable source still agree.
             let mut files =
                 if let Some(mut old) = cache.take().filter(|old| old.route_only == route_only) {
@@ -228,7 +240,24 @@ impl JavaProvider {
             parser
                 .set_language(&tree_sitter_java::LANGUAGE.into())
                 .map_err(|_| Error::Invalid)?;
-            for (uri, snap) in &inputs {
+            for uri in inputs.keys().chain(streamed.iter()) {
+                if !supported(uri) {
+                    continue;
+                }
+                let transient;
+                let snap = if let Some(s) = inputs.get(uri) {
+                    s
+                } else {
+                    transient = h.read(&r.session_id, uri)?;
+                    if transient.revision != r.revision
+                        || r.document
+                            .as_ref()
+                            .is_some_and(|d| d.uri == *uri && d.version != transient.version)
+                    {
+                        return Err(Error::Stale);
+                    }
+                    &transient
+                };
                 if c.cancelled() {
                     return Err(Error::Cancelled);
                 }
@@ -239,7 +268,13 @@ impl JavaProvider {
                 if route_only {
                     if uri.ends_with(".java") && crate::java::may_map(text) {
                         let unit = if let Some(shared) = &self.shared {
-                            shared.route_unit(uri, c)?
+                            match shared.route_unit(uri, c) {
+                                Err(Error::Missing) if manifest => {
+                                    crate::java::routes(&mut parser, text)
+                                        .ok_or(Error::Unavailable)?
+                                }
+                                result => result?,
+                            }
                         } else {
                             crate::java::routes(&mut parser, text).ok_or(Error::Unavailable)?
                         };
@@ -256,7 +291,7 @@ impl JavaProvider {
                 } else if uri.ends_with(".xml") {
                     mapper(text)
                 } else if let Some(shared) = &self.shared {
-                    shared.unit(uri, c)?
+                    shared.authorized_unit(uri, text, c)?
                 } else {
                     parse(&mut parser, text)
                 };
@@ -309,6 +344,27 @@ impl JavaProvider {
         Ok(value)
     }
 }
+// Older hosts only expose resident inputs. An interrupted manifest must
+// never become a successful query against just that resident subset.
+fn inventory(
+    h: &Handle,
+    id: &str,
+    revision: u64,
+    c: &Cancellation,
+    required: bool,
+) -> Result<(Vec<String>, bool)> {
+    if !required {
+        return Ok((h.list(), false));
+    }
+    let mut paths = Vec::new();
+    h.visit_files(id, revision, c, &mut |uri| {
+        if supported(uri) {
+            paths.push(uri.to_owned())
+        }
+        Ok(())
+    })?;
+    Ok((paths, true))
+}
 fn supported(uri: &str) -> bool {
     uri.ends_with(".java") || uri.ends_with(".xml") || config::supported(uri)
 }
@@ -348,6 +404,7 @@ impl LanguageProvider for JavaProvider {
             Some(rt) if rt.bytes == limit => rt,
             Some(_) => return Err(Error::Conflict),
             None => Arc::new(Runtime {
+                generation: generation(),
                 edits: Mutex::default(),
                 cache: Mutex::default(),
                 bytes: limit,
@@ -404,6 +461,7 @@ struct Edits {
     uris: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 struct Runtime {
+    generation: u64,
     edits: Mutex<Edits>,
     cache: Mutex<Option<Cached>>,
     _lease: Lease,
@@ -423,6 +481,16 @@ impl Attached {
     }
 }
 impl HostServices for Attached {
+    fn visit_files(
+        &self,
+        id: &str,
+        revision: u64,
+        c: &Cancellation,
+        f: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        self.active()?;
+        self.host.visit_files(id, revision, c, f)
+    }
     fn reserve(&self, n: usize) -> Result<Lease> {
         self.active()?;
         self.host.reserve(n)

@@ -1,0 +1,221 @@
+use hyper_java_lsp::JavaFacts;
+use hyper_lsp_core::{
+    hosted::*,
+    shared::{Runtime, WorkspaceFiles},
+    *,
+};
+use std::sync::Arc;
+
+struct Files;
+const API: &str = "file:///fixture/Api.java";
+const IMPL: &str = "file:///fixture/Z.java";
+impl WorkspaceFiles for Files {
+    fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        f(API)?;
+        f("file:///fixture/Caller.java")?;
+        for i in 0..513 {
+            f(&format!("file:///fixture/F{i:03}.java"))?;
+        }
+        f(IMPL)
+    }
+    fn read(&self, uri: &str) -> Result<Arc<str>> {
+        match uri {
+            API => Ok("interface Api {void run(Long id);}".into()),
+            "file:///fixture/Caller.java" => {
+                Ok("class Caller {Api api;void f(Long id){api.run(id);api.run(id);}}".into())
+            }
+            IMPL => Ok("class Z implements Api {public void run(Long id){} }".into()),
+            u if u.starts_with("file:///fixture/F") => Ok("".into()),
+            _ => Err(Error::Denied),
+        }
+    }
+}
+#[test]
+fn nonresident_interface_arrows() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let session = rt.session("S").unwrap();
+    let bound = session.handle_with_files(Arc::new(Files));
+    assert!(bound.list().is_empty());
+    let p = JavaFacts::install(&rt, 4_000_000)
+        .unwrap()
+        .provider_with_files(session.clone(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let q = v.query(
+        "tail",
+        Document {
+            uri: API.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let c = Cancellation::default();
+    let page = v.relations(&q, &c);
+    assert_eq!(page.items.len(), 2, "{page:?}");
+    assert!(page.items.iter().all(|i| i.target.document.uri == IMPL));
+    assert!(session.handle().list().is_empty());
+}
+
+#[test]
+fn manifest_h1_reverse_queries() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let session = rt.session("S").unwrap();
+    let p = JavaFacts::install(&rt, 4_000_000)
+        .unwrap()
+        .provider_with_files(session.clone(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let c = Cancellation::default();
+    for op in ["implementation", "references"] {
+        let r = request(&h, op, 0, 20);
+        let page = collect(&p, &h, &r, &c);
+        assert_eq!(page.items.len(), 1, "{op} {page:?}");
+        if op == "implementation" {
+            assert_eq!(page.items[0].uri, IMPL);
+        } else {
+            assert!(page.items[0].uri.ends_with("/Caller.java"));
+            let mut next = r.clone();
+            next.cursor = page.next_cursor;
+            assert!(next.cursor.is_some());
+            let second = collect(&p, &h, &next, &c);
+            assert_ne!(second.items[0].range, page.items[0].range);
+            assert!(second.next_cursor.is_none());
+            rt.apply(&[Change::Saved {
+                uri: API.into(),
+                text: "interface Api {}".into(),
+            }])
+            .unwrap();
+            assert_eq!(collect(&p, &h, &next, &c).status, Status::Stale);
+        }
+    }
+}
+
+#[test]
+fn editor_sees_nonresident_signature() {
+    use hyper_lsp_core::editor::*;
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = hyper_java_lsp::JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    let p = java.provider_with_files(session.clone(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let doc = Document {
+        uri: "file:///fixture/Caller.java".into(),
+        version: 1,
+    };
+    let src = Files.read(&doc.uri).unwrap();
+    let position = position(&src, src.find("run(").unwrap() + 4).unwrap();
+    let page = editor.run(
+        editor.query("sig", Some(doc), Action::SignatureHelp(position), 20),
+        &Cancellation::default(),
+    );
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["run(Long)"]),
+        "{:?}",
+        page.status
+    );
+    assert!(session.handle().list().is_empty());
+}
+
+struct Broken(bool);
+impl WorkspaceFiles for Broken {
+    fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        if self.0 {
+            f("file:///fixture/README.md")?;
+        }
+        Err(Error::Unavailable)
+    }
+    fn read(&self, uri: &str) -> Result<Arc<str>> {
+        Files.read(uri)
+    }
+}
+
+fn request(h: &Handle, op: &str, line: u32, character: u32) -> Request {
+    serde_json::from_value(serde_json::json!({
+        "contract":"H1","operation":op,"workspaceId":"W","sessionId":"S",
+        "revision":h.revision(),"requestId":"x","document":{"uri":API,"version":1},
+        "position":{"line":line,"character":character},"limit":1,"includeDeclaration":false
+    }))
+    .unwrap()
+}
+
+#[test]
+fn broken_inventory_never_reports_resident_subset() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    for partial in [false, true] {
+        let p = java.provider_with_files(session.clone(), Arc::new(Broken(partial)));
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let page = collect(
+            &p,
+            &h,
+            &request(&h, "implementation", 0, 20),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.status, Status::Error, "{page:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires authorized local RuoYi source"]
+fn ruoyi_manifest_navigation() {
+    struct Project;
+    impl WorkspaceFiles for Project {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            f("file:///fixture/Caller.java")?;
+            f(IMPL)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            let root = std::path::Path::new(
+                "target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981",
+            );
+            let path = match uri {
+                API => "ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java",
+                IMPL => {
+                    "ruoyi-system/src/main/java/com/ruoyi/system/service/impl/SysUserServiceImpl.java"
+                }
+                "file:///fixture/Caller.java" => {
+                    "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java"
+                }
+                _ => return Err(Error::Denied),
+            };
+            Ok(std::fs::read_to_string(root.join(path)).unwrap().into())
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let p = JavaFacts::install(&rt, 4_000_000)
+        .unwrap()
+        .provider_with_files(rt.session("S").unwrap(), Arc::new(Project));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    for (op, expected) in [
+        ("implementation", vec![(IMPL, 126, 19)]),
+        (
+            "references",
+            vec![
+                ("file:///fixture/Caller.java", 107, 42),
+                ("file:///fixture/Caller.java", 225, 35),
+            ],
+        ),
+    ] {
+        let mut r = request(&h, op, 51, 19);
+        for (uri, line, character) in expected {
+            let page = collect(&p, &h, &r, &Cancellation::default());
+            assert_eq!(page.items.len(), 1, "{page:?}");
+            let item = &page.items[0];
+            assert_eq!(
+                (
+                    &*item.uri,
+                    item.range.start.line,
+                    item.range.start.character
+                ),
+                (uri, line, character)
+            );
+            r.cursor = page.next_cursor;
+        }
+        assert!(r.cursor.is_none());
+    }
+}
