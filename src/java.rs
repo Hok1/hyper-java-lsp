@@ -32,7 +32,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
         ..Default::default()
     };
     let mut vars = Vec::new();
-    let mut stack = vec![(tree.root_node(), String::new())];
+    let mut stack = vec![(tree.root_node(), String::new(), false)];
     let text = |n: Node| &s[n.byte_range()];
     let mut loggers = std::collections::HashSet::new();
     let mut prefixes = HashMap::new();
@@ -112,7 +112,12 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
             qualify_name(t)
         }
     };
-    while let Some((n, mut owner)) = stack.pop() {
+    while let Some((n, mut owner, anonymous)) = stack.pop() {
+        let anonymous = anonymous
+            || (n.kind() == "class_body"
+                && n.parent().is_some_and(|p| {
+                    matches!(p.kind(), "object_creation_expression" | "enum_constant")
+                }));
         if routes_only {
             if !may_map(text(n)) {
                 continue;
@@ -127,7 +132,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                     | "enum_declaration"
             ) {
                 for child in children(n).into_iter().rev() {
-                    stack.push((child, owner.clone()))
+                    stack.push((child, owner.clone(), anonymous))
                 }
                 continue;
             }
@@ -158,7 +163,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                 };
                 if routes_only {
                     for child in children(n).into_iter().rev() {
-                        stack.push((child, owner.clone()))
+                        stack.push((child, owner.clone(), anonymous))
                     }
                     continue;
                 }
@@ -777,6 +782,30 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    if !anonymous
+                        && !ctor
+                        && call
+                        && target == owner
+                        && field(n, "object").is_none_or(|o| o.kind() == "this")
+                        && !static_imports.contains_key(text(id))
+                        && !static_imports.contains_key("*")
+                    {
+                        unit.self_calls.push(unit.sites.len());
+                    }
+                    if !anonymous
+                        && !ctor
+                        && !call
+                        && n.named_child(0)
+                            .filter(|m| m.kind() == "modifiers")
+                            .is_some_and(|m| {
+                                (0..m.child_count()).any(|i| {
+                                    m.child(i)
+                                        .is_some_and(|t| matches!(t.kind(), "public" | "protected"))
+                                })
+                            })
+                    {
+                        unit.inheritable.push(unit.sites.len());
+                    }
                     unit.sites.push(Site {
                         kind: if ctor { "constructor" } else { "method" },
                         name: text(id).into(),
@@ -792,7 +821,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
             _ => {}
         }
         for c in children(n).into_iter().rev() {
-            stack.push((c, owner.clone()))
+            stack.push((c, owner.clone(), anonymous))
         }
     }
     // Only strengthen an implicit receiver when its complete signature is declared

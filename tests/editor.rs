@@ -707,3 +707,119 @@ fn explicit_maven_test_artifacts() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires authorized RuoYi source"]
+fn inherited_source_ruoyi() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let src =
+        std::fs::read_to_string(root.join(
+            "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+        ))
+        .unwrap();
+    let base =
+        std::fs::read_to_string(root.join(
+            "ruoyi-common/src/main/java/com/ruoyi/common/core/controller/BaseController.java",
+        ))
+        .unwrap();
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, &src), saved(API, &base)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "id",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    for (line, name, target, column) in [(62, "startPage", 52, 19), (181, "getUserId", 181, 16)] {
+        let character = src.lines().nth(line).unwrap().find(name).unwrap() as u32;
+        let pos = Position {
+            line: line as u32,
+            character,
+        };
+        let hover = query(Action::Hover(pos));
+        assert!(
+            matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==API && source.range.start.line==target && source.range.start.character==column),
+            "{name} {:?}",
+            hover.items
+        );
+        let help = query(Action::SignatureHelp(Position {
+            line: pos.line,
+            character: character + name.len() as u32 + 1,
+        }));
+        assert!(
+            matches!(&help.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&[format!("{name}()")])
+        );
+    }
+    assert!(
+        query(Action::Hover(Position {
+            line: 154,
+            character: 48
+        }))
+        .items
+        .is_empty()
+    );
+}
+
+#[test]
+fn inherited_source_draft() {
+    let src = "package app; import lib.Base; class Child extends Base { void f(Long id){ run(id); hidden(); local(); } void local(){} Other o=new Other(){ void go(){this.zero();} }; }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE,src),saved(API,"package lib; public class Base { protected void run(Long id){} public void zero(){} private void hidden(){} public void local(){} }"),saved("file:///fixture/Wrong.java","package other; public class Base { public void run(Long id){} }")]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let at = |needle: &str| position(src, src.find(needle).unwrap()).unwrap();
+    let query = |action| {
+        e.run(
+            e.query(
+                "call",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    assert!(query(Action::Hover(at("zero()"))).items.is_empty());
+    let old = query(Action::Hover(at("run(")));
+    assert!(matches!(&old.items[..],[Entry::Hover{source,..}] if source.document.uri==API));
+    assert!(query(Action::Hover(at("hidden("))).items.is_empty());
+    assert!(
+        matches!(&query(Action::Hover(at("local("))).items[..],[Entry::Hover{source,..}] if source.document.uri==USE)
+    );
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: "package lib; public class Base { protected void run(String id){} }".into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    assert!(query(Action::Hover(at("run("))).items.is_empty());
+    assert!(
+        matches!(&query(Action::SignatureHelp(at("id);"))).items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["run(String)"])
+    );
+}
