@@ -1460,6 +1460,19 @@ fn generic_interface_defaults() {
     assert!(
         matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==API && source.document.version==3)
     );
+    // A second path to a more specific interface must not select Root.
+    let impl_uri = "file:///fixture/Impl.java";
+    rt.apply(&[
+        saved(impl_uri,"package api; public class Impl extends Parent implements MoreSpecific {}"),
+        saved("file:///fixture/MoreSpecific.java","package api; public interface MoreSpecific extends Root<Long> { default Long lookup(Long id){return id;} }"),
+        saved("file:///fixture/Parent.java","package api; public class Parent implements Root<Long> {}")
+    ]).unwrap();
+    assert!(query(Action::Hover(at("i.lookup", 2))).items.is_empty());
+    rt.apply(&[saved("file:///fixture/Parent.java","package api; public class Parent implements Root<Long> { public Long lookup(Long id){return id;} }")]).unwrap();
+    let actual = query(Action::Hover(at("i.lookup", 2)));
+    assert!(
+        matches!(&actual.items[..],[Entry::Hover{source,..}] if source.document.uri.ends_with("/Parent.java"))
+    );
 }
 
 #[test]
