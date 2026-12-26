@@ -543,6 +543,14 @@ impl Provider {
                 let targets = alias_targets.insert(std::collections::HashSet::new());
                 for (uri, file) in visible() {
                     if !uri.ends_with(".java")
+                        || uri.contains("/src/test/")
+                            && !r["document"]["uri"]
+                                .as_str()
+                                .unwrap()
+                                .contains("/src/test/")
+                            && !self
+                                .modules
+                                .both_modeled(r["document"]["uri"].as_str().unwrap(), uri)
                         || !self
                             .modules
                             .visible(r["document"]["uri"].as_str().unwrap(), uri)
@@ -575,9 +583,11 @@ impl Provider {
                                 (_, []) => base,
                                 _ => continue,
                             };
-                            if target.rsplit_once('.').is_some_and(|(_, short)| {
-                                short.eq_ignore_ascii_case(hit.owner.as_ref())
-                            }) {
+                            if target
+                                .rsplit('.')
+                                .next()
+                                .is_some_and(|short| short.eq_ignore_ascii_case(hit.owner.as_ref()))
+                            {
                                 targets.insert(target);
                             }
                         }
@@ -875,7 +885,10 @@ impl Provider {
                                 || (hit.kind == "statement" && x.kind == "method"))
                             && eligible
                             && matches
-                            && x.name == hit.name
+                            && (x.name == hit.name
+                                || alias_targets.is_some()
+                                    && hit.kind == "class"
+                                    && x.name.eq_ignore_ascii_case(&hit.name))
                             && (from_xml
                                 || to_xml
                                 || if hit.call && !x.call {

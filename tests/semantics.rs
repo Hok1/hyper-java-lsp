@@ -491,6 +491,20 @@ fn mapper_result_alias_requires_return_evidence() {
         docs["Mapper.java"] = json!(source);
         assert_eq!(query(&docs, "Mapper.xml", "userName")["items"], json!([]));
     }
+    let mut test_only = docs.clone();
+    test_only["src/test/java/p/Mapper.java"] =
+        json!("package p; interface Mapper { model.User load(); }");
+    assert_eq!(
+        query(&test_only, "Mapper.xml", "userName")["items"],
+        json!([])
+    );
+    let default_package = json!({"Mapper.xml":r#"<mapper namespace="Mapper"><resultMap id="row" type="user"><result property="userName"/></resultMap><select id="load" resultMap="row"/></mapper>"#,
+       "Mapper.java":"interface Mapper { User load(); }","User.java":"class User { String userName; }"});
+    for key in ["user\"", "userName"] {
+        let page = query(&default_package, "Mapper.xml", key);
+        assert_eq!(page["items"][0]["uri"], "file:///src/User.java", "{page}");
+        assert_eq!(page["status"], "partial");
+    }
 }
 
 #[test]
