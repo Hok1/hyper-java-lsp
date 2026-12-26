@@ -1323,3 +1323,41 @@ fn ruoyi_inherited_receiver_signature() {
     }
     assert_eq!(lines, vec![140, 169, 199, 213]);
 }
+
+#[test]
+fn intermediate_override_and_generic_delegation() {
+    let src = "package model; class Caller { User user; Child<Long> child; void f(Id id, Long n){ user.find(id); child.find(n); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE,src),
+        saved(API,"package model; class User extends Audit {} class Id {} class Child<T> extends Mid<T> {} class Mid<U> extends Base<U> {}"),
+        saved("file:///fixture/Audit.java","package model; class Audit extends Base<Id> { public Id find(Id id){return id;} }"),
+        saved("file:///fixture/Base.java","package model; class Base<T> { public T find(T t){return t;} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let hover = |name: &str| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Hover(position(src, src.find(name).unwrap()).unwrap()),
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let page = hover("find(id)");
+    assert!(!page.items.iter().any(|entry|matches!(entry,Entry::Hover{source,..} if source.document.uri.ends_with("/Base.java"))),"{:?}",page.items);
+    let page = hover("find(n)");
+    assert!(
+        matches!(&page.items[..],[Entry::Hover{source,signature,..}] if source.document.uri.ends_with("/Base.java") && signature=="find(Long)"),
+        "{:?}",
+        page.items
+    );
+}
