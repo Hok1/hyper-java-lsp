@@ -7,8 +7,9 @@ struct Module {
     compile: Vec<Id>,
     direct: Vec<Id>,
     test: Vec<Id>,
+    test_artifacts: HashMap<Id, bool>,
 }
-type Dependency = (Id, Option<String>, Option<String>);
+type Dependency = (Id, Option<String>, Option<String>, bool);
 fn dependencies(root: roxmltree::Node) -> Vec<Dependency> {
     child(root, "dependencies")
         .into_iter()
@@ -23,6 +24,12 @@ fn dependencies(root: roxmltree::Node) -> Vec<Dependency> {
                 child(d, "scope")
                     .and_then(|s| s.text())
                     .map(|v| v.trim().to_owned()),
+                match child(d, "classifier").and_then(|n| n.text()) {
+                    Some(classifier) => classifier.trim() == "tests",
+                    None => child(d, "type")
+                        .and_then(|n| n.text())
+                        .is_some_and(|t| t.trim() == "test-jar"),
+                },
             ))
         })
         .collect()
@@ -95,6 +102,7 @@ impl Modules {
                 compile: vec![],
                 direct: vec![],
                 test: vec![],
+                test_artifacts: HashMap::new(),
             },
         );
     }
@@ -123,7 +131,7 @@ impl Modules {
             let mut pending = chain.clone();
             let mut imported = HashSet::new();
             while let Some(model) = pending.pop() {
-                for (id, _, scope) in &model.managed {
+                for (id, _, scope, tests) in &model.managed {
                     let id = resolve(id);
                     if scope.as_deref() == Some("import") {
                         if imported.insert(id.clone())
@@ -132,23 +140,30 @@ impl Modules {
                             pending.push(bom)
                         }
                     } else if let Some(scope) = scope {
-                        managed.insert(id, expand(scope, &vars));
+                        managed.insert((id, *tests), expand(scope, &vars));
                     }
                 }
             }
             let mut declared = HashSet::new();
             for model in chain {
-                for (id, optional, scope) in &model.deps {
+                for (id, optional, scope, tests) in &model.deps {
                     let id = resolve(id);
+                    let scope = scope.as_ref().map(|value| expand(value, &vars));
+                    let scope = scope
+                        .as_ref()
+                        .or_else(|| managed.get(&(id.clone(), *tests)))
+                        .map(String::as_str);
+                    if *tests {
+                        module
+                            .test_artifacts
+                            .entry(id)
+                            .or_insert(matches!(scope, Some("test" | "runtime")));
+                        continue;
+                    }
                     if !declared.insert(id.clone()) {
                         continue;
                     }
-                    let scope = scope.as_ref().map(|value| expand(value, &vars));
-                    match scope
-                        .as_ref()
-                        .or_else(|| managed.get(&id))
-                        .map(String::as_str)
-                    {
+                    match scope {
                         Some("test" | "runtime") => module.test.push(id),
                         Some("import") => {}
                         Some("provided") => module.direct.push(id),
@@ -165,20 +180,32 @@ impl Modules {
         }
         self.1 = HashMap::new();
     }
-    fn module(&self, uri: &str) -> Option<&Module> {
+    fn locate<'a>(&self, uri: &'a str) -> Option<(&Module, &'a str)> {
         let mut path = uri;
         while let Some((parent, _)) = path.rsplit_once('/') {
             if let Some(m) = self.0.get(&path[..=parent.len()]) {
-                return Some(m);
+                return Some((m, &uri[parent.len() + 1..]));
             }
             path = parent;
         }
         None
     }
+    pub fn both_modeled(&self, src: &str, dst: &str) -> bool {
+        self.locate(src).is_some() && self.locate(dst).is_some()
+    }
     pub fn visible(&self, src: &str, dst: &str) -> bool {
-        let (Some(start), Some(end)) = (self.module(src), self.module(dst)) else {
+        let (Some((start, caller)), Some((end, target))) = (self.locate(src), self.locate(dst))
+        else {
             return true;
         };
+        let testing = caller.starts_with("src/test/");
+        if target.starts_with("src/test/java/") {
+            return (std::ptr::eq(start, end) && testing)
+                || start
+                    .test_artifacts
+                    .get(&end.key)
+                    .is_some_and(|test_only| !*test_only || testing);
+        }
         let mut stack = vec![start];
         let mut seen = HashSet::new();
         while let Some(m) = stack.pop() {
@@ -191,7 +218,7 @@ impl Modules {
                     m.compile.contains(&next.key)
                         || (std::ptr::eq(m, start)
                             && (m.direct.contains(&next.key)
-                                || (src.contains("/src/test/") && m.test.contains(&next.key))))
+                                || (testing && m.test.contains(&next.key))))
                 }))
             }
         }

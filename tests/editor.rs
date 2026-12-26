@@ -608,3 +608,102 @@ fn signature_tracks_nested_arguments() {
     assert!(at("; }").items.is_empty());
     assert_eq!(facts.parses(), 2);
 }
+
+#[test]
+fn main_does_not_offer_test_only_members() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let main = "file:///fixture/app/src/main/java/Caller.java";
+    let test = "file:///fixture/app/src/test/java/CallerTest.java";
+    rt.apply(&[
+        saved(
+            "file:///fixture/app/pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId></project>",
+        ),
+        saved(
+            "file:///fixture/app/src/test/java/Api.java",
+            "interface Api { void run(Long id); }",
+        ),
+        saved(main, SRC),
+        saved(test, SRC),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let pos = position(SRC, SRC.find("run(").unwrap()).unwrap();
+    for action in [
+        Action::Completion {
+            position: pos,
+            trigger: Some('.'),
+        },
+        Action::Hover(pos),
+    ] {
+        for (uri, count) in [(main, 0), (test, 1)] {
+            let page = e.run(
+                e.query(
+                    "member",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: 1,
+                    }),
+                    action.clone(),
+                    20,
+                ),
+                &Cancellation::default(),
+            );
+            assert_eq!(page.status, Status::Partial);
+            assert_eq!(page.items.len(), count, "{uri}");
+        }
+    }
+}
+
+#[test]
+fn explicit_maven_test_artifacts() {
+    for (artifact, expected) in [
+        ("", 0),
+        ("<type>test-jar</type>", 1),
+        ("<classifier>tests</classifier>", 1),
+    ] {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let test = "file:///fixture/app/src/test/java/CallerTest.java";
+        rt.apply(&[
+            saved("file:///fixture/app/pom.xml",&format!("<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>test</scope>{artifact}</dependency></dependencies></project>")),
+            saved("file:///fixture/lib/pom.xml","<project><groupId>g</groupId><artifactId>lib</artifactId></project>"),
+            saved("file:///fixture/lib/src/test/java/Api.java","interface Api { void run(Long id); }"),
+            saved(test,SRC)
+        ]).unwrap();
+        let p = java.provider(rt.session("S").unwrap());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let epoch = || h.revision();
+        let e = Editor::new(&h, "S", &epoch, Some(&p));
+        let pos = position(SRC, SRC.find("run(").unwrap()).unwrap();
+        let page = e.run(
+            e.query(
+                "call",
+                Some(Document {
+                    uri: test.into(),
+                    version: 1,
+                }),
+                Action::Hover(pos),
+                20,
+            ),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.items.len(), expected, "{artifact}");
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "contract":"H1","operation":"definition","workspaceId":"W","sessionId":"S",
+            "revision":h.revision(),"requestId":"def","document":{"uri":test,"version":1},
+            "position":pos,"limit":10
+        }))
+        .unwrap();
+        let definition = collect(&p, &h, &request, &Cancellation::default());
+        assert_eq!(
+            definition.items.len(),
+            expected,
+            "{artifact} {definition:?}"
+        );
+    }
+}
