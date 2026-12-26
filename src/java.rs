@@ -522,26 +522,57 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                                     site.end = site.col + text(id).encode_utf16().count() as u32;
                                     unit.sites.push(site);
                                 }
-                                let has = |key: &str| {
-                                    [class, n].iter().any(|d| {
-                                        d.named_child(0)
-                                            .filter(|m| m.kind() == "modifiers")
-                                            .is_some_and(|m| {
-                                                children(m).into_iter().any(|a| {
-                                                    field(a, "name").is_some_and(|v| {
-                                                        let name = text(v);
-                                                        let fq = imports
-                                                            .get(name)
-                                                            .copied()
-                                                            .unwrap_or(name);
-                                                        fq.strip_prefix("lombok.") == Some(key)
-                                                    })
-                                                })
+                                let annotation = |d: Node, key: &str| {
+                                    let m = d.named_child(0).filter(|m| m.kind() == "modifiers")?;
+                                    children(m)
+                                        .into_iter()
+                                        .find(|a| {
+                                            field(*a, "name").is_some_and(|v| {
+                                                let name = text(v);
+                                                imports
+                                                    .get(name)
+                                                    .copied()
+                                                    .unwrap_or(name)
+                                                    .strip_prefix("lombok.")
+                                                    == Some(key)
                                             })
-                                    })
+                                        })
+                                        .map(text)
+                                };
+                                let has = |key: &str| {
+                                    annotation(n, key).is_some() || annotation(class, key).is_some()
+                                };
+                                let modifier = |key: &str| {
+                                    n.named_child(0)
+                                        .filter(|m| m.kind() == "modifiers")
+                                        .is_some_and(|m| {
+                                            (0..m.child_count()).any(|i| {
+                                                m.child(i as _).is_some_and(|x| x.kind() == key)
+                                            })
+                                        })
+                                };
+                                let enabled = |key: &str, fallback: bool| {
+                                    let explicit = annotation(n, key);
+                                    if explicit.is_none() && modifier("static") {
+                                        return false;
+                                    }
+                                    explicit.or_else(|| annotation(class, key)).map_or(
+                                        fallback,
+                                        |a| {
+                                            !a.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                                                .any(|part| part == "NONE")
+                                        },
+                                    )
                                 };
                                 let short = text(id);
-                                let mut chars = short.chars();
+                                let stem = short
+                                    .strip_prefix("is")
+                                    .filter(|tail| {
+                                        text(t) == "boolean"
+                                            && tail.starts_with(|ch: char| !ch.is_lowercase())
+                                    })
+                                    .unwrap_or(short);
+                                let mut chars = stem.chars();
                                 let suffix = format!(
                                     "{}{}",
                                     chars.next().unwrap_or_default().to_uppercase(),
@@ -562,34 +593,23 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                                             field(a, "key").map(text) == Some("fluent")
                                                 && field(a, "value").map(text) == Some("true")
                                         });
-                                if has("Data") || has("Getter") || has("Value") {
-                                    let prefix = if text(t) == "boolean" { "is" } else { "get" };
-                                    unit.accessors.insert(
-                                        (
-                                            owner.clone(),
-                                            if fluent {
-                                                short.into()
-                                            } else {
-                                                format!("{prefix}{suffix}")
-                                            },
-                                            0,
-                                        ),
-                                        short.into(),
-                                    );
+                                let mut register = |prefix: &str, arity| {
+                                    let name = if fluent {
+                                        short.into()
+                                    } else {
+                                        format!("{prefix}{suffix}")
+                                    };
+                                    // Two fields may project to one accessor. Never select by traversal order.
+                                    unit.accessors
+                                        .entry((owner.clone(), name, arity))
+                                        .and_modify(|field| field.clear())
+                                        .or_insert_with(|| short.into());
+                                };
+                                if enabled("Getter", has("Data") || has("Value")) {
+                                    register(if text(t) == "boolean" { "is" } else { "get" }, 0);
                                 }
-                                if has("Setter") || has("Data") {
-                                    unit.accessors.insert(
-                                        (
-                                            owner.clone(),
-                                            if fluent {
-                                                short.into()
-                                            } else {
-                                                format!("set{suffix}")
-                                            },
-                                            1,
-                                        ),
-                                        short.into(),
-                                    );
+                                if enabled("Setter", has("Data")) && !modifier("final") {
+                                    register("set", 1);
                                 }
                                 let col = s[..id.start_byte()]
                                     .rsplit('\n')
