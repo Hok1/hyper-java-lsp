@@ -1528,3 +1528,76 @@ fn mall_repository_missing_then_synthetic_parent() {
         page.items
     );
 }
+
+#[test]
+fn generic_argument_across_files() {
+    let src = "package app; import lib.Box; class Caller { Box<String> text; Box<Long> ids; void f(Long id){ text.put(id); ids.put(id); } }";
+    let api = "package lib; public interface Box<T> { void put(T value); }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, src), saved(API, api)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let run = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let report = || run(Action::Diagnostics(Scope::File));
+    let page = report();
+    assert_eq!(page.status, Status::Partial);
+    let [
+        Entry::Diagnostic {
+            id,
+            location,
+            related,
+            message,
+            ..
+        },
+    ] = &page.items[..]
+    else {
+        panic!("{:?}", page.items)
+    };
+    assert_eq!(message, "Expected String, received Long");
+    assert_eq!(related[0].document.uri, API);
+    let fixes = run(Action::CodeActions {
+        diagnostic_id: id.clone(),
+        range: location.range,
+    });
+    let [Entry::CodeAction { edits, .. }] = &fixes.items[..] else {
+        panic!("{:?}", fixes.items)
+    };
+    assert_eq!(
+        apply_edits(src, edits).unwrap(),
+        src.replace("text.put(id)", "text.put(java.lang.String.valueOf(id))")
+    );
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: "package lib; public interface Box<T> { void put(Long value); }".into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&fixes, &c), Err(Status::Stale));
+    assert!(report().items.is_empty());
+    rt.apply(&[Change::Close {
+        session: "S".into(),
+        uri: API.into(),
+    }])
+    .unwrap();
+    assert_eq!(report().items.len(), 1);
+}
