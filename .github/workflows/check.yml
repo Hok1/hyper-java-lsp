@@ -13,6 +13,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       - run: cargo test --workspace --locked --offline
       - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
+      - run: cargo test --all-features --locked --offline --test manifest dense_durable_structure -- --nocapture
       - run: cargo test --workspace --all-features --locked --offline
       - run: cargo build --release --locked --offline --lib --bins --examples
       - shell: bash
