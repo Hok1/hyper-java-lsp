@@ -465,3 +465,62 @@ fn nested_select_draft_is_private() {
     p.close("A", target);
     assert_eq!(p.query(&request("A"))["items"][0]["uri"], target);
 }
+
+#[test]
+fn mapper_result_alias_requires_return_evidence() {
+    let mut docs = json!({
+        "Mapper.xml":r#"<mapper namespace="p.Mapper">
+<resultMap id="row" type="User"><result property="userName" column="user_name"/></resultMap>
+<select id="load" resultMap="row"/>
+</mapper>"#,
+        "Mapper.java":"package p; import model.User; public interface Mapper { User load(Long id); }",
+        "User.java":"package model; public class User { public String userName; }",
+        "Fake.java":"package fake; public class User { public String userName; }"});
+    for key in ["User", "userName"] {
+        let result = query(&docs, "Mapper.xml", key);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["items"][0]["uri"], "file:///src/User.java");
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"][0]["confidence"], "inferred");
+    }
+    for source in [
+        "package p; interface Mapper { model.User other(); }",
+        "package other; interface Mapper { model.User load(); }",
+        "package p; interface Mapper { fake.Other load(); }",
+    ] {
+        docs["Mapper.java"] = json!(source);
+        assert_eq!(query(&docs, "Mapper.xml", "userName")["items"], json!([]));
+    }
+    let mut test_only = docs.clone();
+    test_only["src/test/java/p/Mapper.java"] =
+        json!("package p; interface Mapper { model.User load(); }");
+    assert_eq!(
+        query(&test_only, "Mapper.xml", "userName")["items"],
+        json!([])
+    );
+    let default_package = json!({"Mapper.xml":r#"<mapper namespace="Mapper"><resultMap id="row" type="user"><result property="userName"/></resultMap><select id="load" resultMap="row"/></mapper>"#,
+       "Mapper.java":"interface Mapper { User load(); }","User.java":"class User { String userName; }"});
+    for key in ["user\"", "userName"] {
+        let page = query(&default_package, "Mapper.xml", key);
+        assert_eq!(page["items"][0]["uri"], "file:///src/User.java", "{page}");
+        assert_eq!(page["status"], "partial");
+    }
+}
+
+#[test]
+#[ignore = "requires authorized RuoYi snapshot"]
+fn ruoyi_mapper_result_alias() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let docs = json!({"User.xml":read("ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"),
+        "SysUserMapper.java":read("ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"),
+        "SysUser.java":read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java")});
+    for (needle, line) in [("SysUser\" id=", 22), ("userName\"", 36)] {
+        let result = query(&docs, "User.xml", needle);
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["uri"], "file:///src/SysUser.java");
+        assert_eq!(result["items"][0]["range"]["start"]["line"], line);
+    }
+}
