@@ -41,6 +41,8 @@ struct Unit {
     // Site, first cursor byte, exclusive end, argument ordinal.
     arguments: Vec<(usize, usize, usize, usize)>,
     top_level: Vec<(usize, bool)>,
+    self_calls: Vec<usize>,
+    inheritable: Vec<usize>,
     syntax_gap: bool,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
     uses: std::collections::BTreeMap<String, Vec<Span>>,
@@ -196,6 +198,8 @@ impl Unit {
         for (_, name) in &mut self.types {
             name.shrink_to_fit()
         }
+        self.self_calls.shrink_to_fit();
+        self.inheritable.shrink_to_fit();
         self.sites.shrink_to_fit();
         self.types.shrink_to_fit();
     }

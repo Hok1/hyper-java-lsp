@@ -284,6 +284,22 @@ impl EditorProvider for JavaProvider {
                 Action::CodeActions { range, .. } => calls.filter(|s| span(s) == range).collect(),
                 _ => return Err(Status::Unsupported),
             };
+            // A single self call can resolve to its direct superclass. Do not
+            // use this evidence to diagnose a missing overload.
+            let parent = match selected.as_slice() {
+                [call]
+                    if matches!(q.action, Action::Hover(_) | Action::SignatureHelp(_))
+                        && !unit.syntax_gap
+                        && unit.self_calls.iter().any(|&i| {
+                            unit.sites.get(i).is_some_and(|s| std::ptr::eq(s, *call))
+                        })
+                        && methods(&unit, call).next().is_none() =>
+                {
+                    unit.base.get(call.owner.as_ref())
+                }
+                _ => None,
+            };
+            let mut owners = 0;
             let mut matches = vec![Vec::new(); selected.len()];
             for path in paths
                 .iter()
@@ -294,9 +310,13 @@ impl EditorProvider for JavaProvider {
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
                 if !selected.iter().any(|s| {
-                    source
-                        .text
-                        .contains(s.owner.rsplit('.').next().unwrap_or_default())
+                    source.text.contains(
+                        parent
+                            .map_or(s.owner.as_ref(), String::as_str)
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or_default(),
+                    )
                 }) {
                     continue;
                 }
@@ -312,7 +332,30 @@ impl EditorProvider for JavaProvider {
                     {
                         continue;
                     }
-                    for method in methods(&target, call) {
+                    let owner = parent.map_or(call.owner.as_ref(), String::as_str);
+                    if parent.is_some() {
+                        let Some(&(_, public)) = target.top_level.iter().find(|(i, _)| {
+                            target.sites[*i].owner.as_ref() == owner
+                                && target.sites[*i].kind == "class"
+                        }) else {
+                            continue;
+                        };
+                        owners += 1;
+                        if target.syntax_gap
+                            || (!public
+                                && owner.rsplit_once('.').map(|x| x.0)
+                                    != call.owner.rsplit_once('.').map(|x| x.0))
+                        {
+                            continue;
+                        }
+                    }
+                    for (_, method) in target.sites.iter().enumerate().filter(|(i, m)| {
+                        !m.call
+                            && m.kind == "method"
+                            && m.owner.as_ref() == owner
+                            && m.name == call.name
+                            && (parent.is_none() || target.inheritable.binary_search(i).is_ok())
+                    }) {
                         list.push((
                             method.clone(),
                             Location {
@@ -325,6 +368,9 @@ impl EditorProvider for JavaProvider {
                         ));
                     }
                 }
+            }
+            if parent.is_some() && owners != 1 {
+                return Ok(out);
             }
             for (call, list) in selected.into_iter().zip(matches) {
                 if list.is_empty() {
