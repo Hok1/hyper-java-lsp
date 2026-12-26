@@ -329,7 +329,19 @@ impl EditorProvider for JavaProvider {
                     .filter(|s| span(s).start <= pos && pos < span(s).end)
                     .collect(),
                 Action::Diagnostics(_) => calls.collect(),
-                Action::CodeActions { range, .. } => calls.filter(|s| span(s) == range).collect(),
+                Action::CodeActions {
+                    range,
+                    ref diagnostic_id,
+                } => calls
+                    .filter(|s| {
+                        span(s) == range
+                            || (s.args.len() > 1
+                                && diagnostic_id.starts_with(&format!(
+                                    "java.type:{}:{uri}:{}:{}:",
+                                    q.revision, s.line, s.col
+                                )))
+                    })
+                    .collect(),
                 _ => return Err(Status::Unsupported),
             };
             // A single self call can resolve to its direct superclass. Do not
@@ -430,7 +442,16 @@ impl EditorProvider for JavaProvider {
             if parent.is_some() && owners != 1 {
                 return Ok(out);
             }
-            for (call, list) in selected.into_iter().zip(matches) {
+            let diagnostics = matches!(
+                q.action,
+                Action::Diagnostics(_) | Action::CodeActions { .. }
+            );
+            for (call, list, ordinal) in
+                selected.into_iter().zip(&matches).flat_map(|(call, list)| {
+                    let n = if diagnostics { call.args.len() } else { 1 };
+                    (0..n).map(move |i| (call, list, i))
+                })
+            {
                 if list.is_empty() {
                     continue;
                 }
@@ -483,19 +504,58 @@ impl EditorProvider for JavaProvider {
                         let [(method, location)] = list.as_slice() else {
                             continue;
                         };
-                        let ([expected], [actual]) = (&*method.args, &*call.args) else {
+                        if method.args.len() != call.args.len() {
                             continue;
-                        };
+                        }
+                        let (expected, actual) = (&method.args[ordinal], &call.args[ordinal]);
                         if expected == actual || !final_scalar(expected) || !final_scalar(actual) {
                             continue;
                         }
-                        let id =
-                            format!("java.type:{}:{uri}:{}:{}", q.revision, call.line, call.col);
+                        // A type parameter can hide even a java.lang final class.
+                        if shared
+                            .declarations(h, &q.session_id, location.document.clone(), c)
+                            .map_err(status)?
+                            .shadows_scalar(expected, location.range.start)
+                            || shared
+                                .declarations(
+                                    h,
+                                    &q.session_id,
+                                    hyper_lsp_core::Document {
+                                        uri: uri.into(),
+                                        version: snap.version,
+                                    },
+                                    c,
+                                )
+                                .map_err(status)?
+                                .shadows_scalar(actual, span(call).start)
+                        {
+                            continue;
+                        }
+                        let Some((arg, arg_span)) = argument(&snap.text, &unit, call, ordinal)
+                        else {
+                            continue;
+                        };
+                        let range = if call.args.len() == 1 {
+                            span(call)
+                        } else {
+                            arg_span
+                        };
+                        let id = format!(
+                            "java.type:{}:{uri}:{}:{}:{ordinal}",
+                            q.revision, call.line, call.col
+                        );
                         let fix = format!("java.valueOf:{id}");
-                        let edit = (method.args[0] == "String")
-                            .then(|| string_conversion(&snap.text, call))
+                        let edit = (expected == "String")
+                            .then(|| string_conversion(arg, arg_span))
                             .flatten();
-                        if let Action::CodeActions { diagnostic_id, .. } = &q.action {
+                        if let Action::CodeActions {
+                            diagnostic_id,
+                            range: requested,
+                        } = &q.action
+                        {
+                            if *requested != range {
+                                continue;
+                            }
                             if *diagnostic_id != id {
                                 return Err(Status::Stale);
                             }
@@ -511,14 +571,11 @@ impl EditorProvider for JavaProvider {
                                     uri: uri.into(),
                                     version: snap.version,
                                 },
-                                range: span(call),
+                                range,
                             },
                             severity: Severity::Error,
                             rule: "java.argument.type".into(),
-                            message: format!(
-                                "Expected {}, received {}",
-                                method.args[0], call.args[0]
-                            ),
+                            message: format!("Expected {}, received {}", expected, actual),
                             related: vec![location.clone()],
                             fix_ids: edit.map(|_| fix).into_iter().collect(),
                         }
@@ -545,12 +602,32 @@ fn methods<'a>(unit: &'a Unit, call: &'a Site) -> impl Iterator<Item = &'a Site>
     })
 }
 
+fn argument<'a>(
+    text: &'a str,
+    unit: &Unit,
+    call: &Site,
+    ordinal: usize,
+) -> Option<(&'a str, Range)> {
+    let site = unit.sites.iter().position(|s| std::ptr::eq(s, call))?;
+    let index = unit
+        .arguments
+        .binary_search_by_key(&(site, ordinal), |(i, _, _, n)| (*i, *n))
+        .ok()?;
+    let (_, lo, hi, _) = unit.arguments[index];
+    let raw = text.get(lo..hi.checked_sub(1)?)?;
+    let arg = raw.trim();
+    let offset = lo + raw.len() - raw.trim_start().len();
+    Some((
+        arg,
+        Range {
+            start: hyper_lsp_core::position(text, offset).ok()?,
+            end: hyper_lsp_core::position(text, offset + arg.len()).ok()?,
+        },
+    ))
+}
 // Offer an explicit conversion only for a single plain identifier, never
 // rewrite an expression, a comment, or text from another document.
-fn string_conversion(text: &str, call: &Site) -> Option<Edit> {
-    let end = byte_offset(text, span(call).end).ok()?;
-    let tail = text[end..].trim_start().strip_prefix('(')?.trim_start();
-    let arg = tail.split_once(')')?.0.trim_end();
+fn string_conversion(arg: &str, range: Range) -> Option<Edit> {
     if arg.is_empty()
         || !arg
             .chars()
@@ -558,12 +635,8 @@ fn string_conversion(text: &str, call: &Site) -> Option<Edit> {
     {
         return None;
     }
-    let start = text.len() - tail.len();
     Some(Edit {
-        range: Range {
-            start: hyper_lsp_core::position(text, start).ok()?,
-            end: hyper_lsp_core::position(text, start + arg.len()).ok()?,
-        },
+        range,
         expected: arg.into(),
         insert: format!("java.lang.String.valueOf({arg})"),
     })

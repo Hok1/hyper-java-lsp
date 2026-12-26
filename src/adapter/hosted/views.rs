@@ -387,6 +387,18 @@ impl HostedProvider for JavaProvider {
 }
 
 impl File {
+    pub(super) fn shadows_scalar(&self, name: &str, at: Position) -> bool {
+        self.vars.iter().any(|(i, vars)| {
+            let range = self.rows[*i].range;
+            // v7 stores a leading annotation instead of the parameter name.
+            range.start <= at
+                && at < range.end
+                && vars.iter().any(|v| v == name || v.starts_with('@'))
+        }) || self.rows.iter().any(|r| {
+            r.name == name && matches!(r.kind.as_str(), "class" | "interface" | "enum" | "record")
+        })
+    }
+
     fn retain_related(&mut self, names: &BTreeSet<String>) {
         let mut indices = Vec::with_capacity(self.rows.len());
         let mut next = 0;
