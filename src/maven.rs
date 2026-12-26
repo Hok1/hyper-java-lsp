@@ -138,6 +138,7 @@ impl Modules {
                     if !declared.insert(id.clone()) {
                         continue;
                     }
+                    let scope = scope.as_ref().map(|value| expand(value, &vars));
                     match scope
                         .as_ref()
                         .or_else(|| managed.get(&id))

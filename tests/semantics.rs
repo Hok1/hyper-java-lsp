@@ -229,3 +229,26 @@ fn local_constructor_argument_disambiguates_overload() {
     assert_eq!(uncertain["status"], "partial");
     assert_eq!(uncertain["items"][0]["confidence"], "inferred");
 }
+
+#[test]
+fn direct_scope_from_parent_property() {
+    let docs = json!({
+        "pom.xml":"<project><groupId>g</groupId><artifactId>root</artifactId><properties><api.scope>test</api.scope></properties></project>",
+        "app/pom.xml":"<project><parent><groupId>g</groupId><artifactId>root</artifactId></parent><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>api</artifactId><scope>${api.scope}</scope></dependency></dependencies></project>",
+        "api/pom.xml":"<project><groupId>g</groupId><artifactId>api</artifactId></project>",
+        "app/src/main/java/C.java":"class C { Api a; void go(){a.run();} }",
+        "app/src/test/java/T.java":"class T { Api a; void go(){a.run();} }",
+        "api/src/main/java/Api.java":"interface Api {void run();}"
+    });
+    assert_eq!(
+        query(&docs, "app/src/main/java/C.java", "run()")["items"],
+        json!([])
+    );
+    check(
+        &docs,
+        "app/src/test/java/T.java",
+        "run()",
+        "api/src/main/java/Api.java",
+        0,
+    );
+}
