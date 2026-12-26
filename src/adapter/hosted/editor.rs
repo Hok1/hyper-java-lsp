@@ -3,6 +3,15 @@ use super::{JavaProvider, status};
 use crate::{Site, Unit, maven};
 use hyper_lsp_core::{Cancellation, Handle, Position, Range, Status, byte_offset, editor::*};
 use std::sync::Arc;
+fn receiver_name(owner: &str) -> &str {
+    owner
+        .split('<')
+        .next()
+        .unwrap_or(owner)
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+}
 fn span(s: &Site) -> Range {
     let at = |character| Position {
         line: s.line,
@@ -126,6 +135,46 @@ impl EditorProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let unit = shared.unit(h, &q.session_id, uri, c).map_err(status)?;
+            let members = |owner: &str, path: &str, version: i64| -> Outcome<Unit> {
+                if let Some((base, _)) = owner.split_once('<') {
+                    let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                    let Some(&(index, public)) = target
+                        .top_level
+                        .iter()
+                        .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
+                    else {
+                        return Ok(Unit::default());
+                    };
+                    if !public
+                        && !unit.top_level.iter().any(|(i, _)| {
+                            unit.sites[*i].owner.rsplit_once('.').map(|x| x.0)
+                                == base.rsplit_once('.').map(|x| x.0)
+                        })
+                    {
+                        return Ok(Unit::default());
+                    }
+                    let mut declaration = target.sites[index].clone();
+                    declaration.owner = owner.into();
+                    drop(target);
+                    let doc = hyper_lsp_core::Document {
+                        uri: path.into(),
+                        version,
+                    };
+                    let file = shared
+                        .declarations(h, &q.session_id, doc, c)
+                        .map_err(status)?;
+                    let Some(mut specialized) = file.specialized(owner) else {
+                        return Ok(Unit::default());
+                    };
+                    specialized
+                        .top_level
+                        .push((specialized.sites.len(), public));
+                    specialized.sites.push(declaration);
+                    Ok(specialized)
+                } else {
+                    shared.unit(h, &q.session_id, path, c).map_err(status)
+                }
+            };
             if let Action::Completion { position, .. } = q.action {
                 let offset = byte_offset(&snap.text, position).map_err(status)?;
                 let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
@@ -223,13 +272,10 @@ impl EditorProvider for JavaProvider {
                         return Err(Status::Cancelled);
                     }
                     let source = h.read(&q.session_id, path).map_err(status)?;
-                    if !source
-                        .text
-                        .contains(owner.rsplit('.').next().unwrap_or_default())
-                    {
+                    if !source.text.contains(receiver_name(owner)) {
                         continue;
                     }
-                    let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                    let target = members(owner, path, source.version)?;
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
                             && m.kind == "method"
@@ -312,17 +358,23 @@ impl EditorProvider for JavaProvider {
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
                 if !selected.iter().any(|s| {
-                    source.text.contains(
-                        parent
-                            .map_or(s.owner.as_ref(), String::as_str)
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or_default(),
-                    )
+                    source.text.contains(receiver_name(
+                        parent.map_or(s.owner.as_ref(), String::as_str),
+                    ))
                 }) {
                     continue;
                 }
-                let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                let target = if let [call] = selected.as_slice()
+                    && matches!(q.action, Action::Hover(_) | Action::SignatureHelp(_))
+                {
+                    members(
+                        parent.map_or(call.owner.as_ref(), String::as_str),
+                        path,
+                        source.version,
+                    )?
+                } else {
+                    shared.unit(h, &q.session_id, path, c).map_err(status)?
+                };
                 for (call, list) in selected.iter().zip(&mut matches) {
                     if matches!(
                         q.action,
@@ -345,7 +397,11 @@ impl EditorProvider for JavaProvider {
                         owners += 1;
                         if target.syntax_gap
                             || (!public
-                                && owner.rsplit_once('.').map(|x| x.0)
+                                && owner
+                                    .split_once('<')
+                                    .map_or(owner, |p| p.0)
+                                    .rsplit_once('.')
+                                    .map(|x| x.0)
                                     != call.owner.rsplit_once('.').map(|x| x.0))
                         {
                             continue;

@@ -420,6 +420,73 @@ impl File {
         self
     }
 
+    // Build a query-local method projection, never write instantiated types
+    // back into the shared declaration or source facts.
+    pub(super) fn specialized(&self, receiver: &str) -> Option<crate::Unit> {
+        let (base, args) = applied(receiver)?;
+        if self.unreliable
+            || args.is_empty()
+            || args
+                .iter()
+                .any(|a| a.contains(['?', '<', '>']) || a.is_empty())
+        {
+            return None;
+        }
+        let (i, owner) = self.rows.iter().enumerate().find(|(_, row)| {
+            row.parent_id.is_none()
+                && matches!(row.kind.as_str(), "class" | "interface")
+                && self.qualify(&row.name).trim_start_matches('.') == base
+        })?;
+        let vars = self.vars.get(&i)?;
+        if vars.len() != args.len() || self.bounds.contains_key(&i) {
+            return None;
+        }
+        let bindings: Bindings = vars
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|v| v.to_string()))
+            .collect();
+        let resolve = |ty: &str| {
+            let ty = canonical(
+                self,
+                &ty.split_whitespace().collect::<String>(),
+                &bindings,
+                &Types::new(),
+            )?;
+            Some(
+                ty.strip_prefix("java.lang.")
+                    .filter(|n| !n.contains('.'))
+                    .unwrap_or(&ty)
+                    .to_owned(),
+            )
+        };
+        let mut result = crate::Unit::default();
+        for method in self.methods(owner) {
+            let Some(params) = method.parameter_types.as_ref().and_then(|ps| {
+                ps.iter()
+                    .map(|p| resolve(p.as_deref()?))
+                    .collect::<Option<Vec<_>>>()
+            }) else {
+                continue;
+            };
+            if let Some(ty) = method.return_type.as_deref().and_then(resolve) {
+                result.types.push((result.sites.len(), ty));
+            }
+            result.inheritable.push(result.sites.len());
+            result.sites.push(crate::Site {
+                kind: "method",
+                name: method.name.clone(),
+                owner: receiver.into(),
+                call: false,
+                args: params.into_boxed_slice(),
+                line: method.selection.start.line,
+                col: method.selection.start.character,
+                end: method.selection.end.character,
+            });
+        }
+        Some(result)
+    }
+
     fn qualify(&self, name: &str) -> String {
         if name.contains('.') {
             name.into()

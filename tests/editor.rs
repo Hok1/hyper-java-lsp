@@ -931,3 +931,114 @@ fn indentation_budget_is_atomic() {
     assert_eq!(page.status, Status::BudgetExceeded);
     assert!(page.items.is_empty());
 }
+
+#[test]
+#[ignore = "requires authorized RuoYi source"]
+fn applied_receiver_ruoyi() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let src =
+        std::fs::read_to_string(root.join(
+            "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+        ))
+        .unwrap();
+    let util = std::fs::read_to_string(
+        root.join("ruoyi-common/src/main/java/com/ruoyi/common/utils/poi/ExcelUtil.java"),
+    )
+    .unwrap();
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, &src), saved(API, &util)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let query = |action| {
+        e.run(
+            e.query(
+                "call",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let offset = src.find("importExcel(file").unwrap();
+    let page = query(Action::Completion {
+        position: position(&src, offset + 8).unwrap(),
+        trigger: None,
+    });
+    assert_eq!(page.items.len(), 3, "{:?}", page.items);
+    for item in &page.items {
+        assert!(
+            matches!(item,Entry::Completion{type_name:Some(t),..} if t=="java.util.List<com.ruoyi.common.core.domain.entity.SysUser>"),
+            "{item:?}"
+        );
+    }
+    let page = query(Action::SignatureHelp(position(&src, offset + 12).unwrap()));
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures.len()==3&&signatures[*active_signature]=="importExcel(java.io.InputStream)")
+    );
+}
+
+#[test]
+fn applied_receiver_is_not_erased() {
+    let src = "package app; import store.Box; class Caller extends Box<Long> { Box<Long> a; Box<fake.Long> b; void f(Long id){ a.put(id); b.put(id); a.hide(id); a.shadow(id);  put(id); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE,src),saved(API,"package store; public class Box<T> { public T put(T x){return x;} private T hide(T x){return x;} public <T> T shadow(T x){return x;} }"),saved("file:///fixture/Fake.java","package other; public interface Box<T> { T put(T x); }")]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |needle: &str| position(src, src.find(needle).unwrap() + 2).unwrap();
+    let query = |action| {
+        e.run(
+            e.query(
+                "call",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    assert!(
+        matches!(&query(Action::Hover(at("a.put"))).items[..],[Entry::Hover{source,signature,..}] if source.document.uri==API&&signature=="put(Long)")
+    );
+    assert!(
+        matches!(&query(Action::Hover(at("  put"))).items[..],[Entry::Hover{source,signature,..}] if source.document.uri==API&&signature=="put(Long)")
+    );
+    for negative in ["b.put", "a.hide", "a.shadow"] {
+        assert!(
+            query(Action::Hover(at(negative))).items.is_empty(),
+            "{negative}"
+        );
+    }
+    let page = query(Action::Completion {
+        position: at("b.put"),
+        trigger: Some('.'),
+    });
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{type_name:Some(t),label,..}] if t=="fake.Long"&&label=="put(fake.Long)"),
+        "{:?}",
+        page.items
+    );
+    rt.apply(&[saved(
+        API,
+        "package store; class Box<T> { public T put(T x){return x;} }",
+    )])
+    .unwrap();
+    assert!(query(Action::Hover(at("a.put"))).items.is_empty());
+    rt.apply(&[saved(API,"package store; public class Box<T> { public java.lang.reflect.Method put(T x){return null;} }")]).unwrap();
+    assert!(
+        matches!(&query(Action::Completion{position:at("a.put"),trigger:Some('.')}).items[..],[Entry::Completion{type_name:Some(t),..}] if t=="java.lang.reflect.Method")
+    );
+}
