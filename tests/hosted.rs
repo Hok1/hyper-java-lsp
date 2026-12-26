@@ -438,3 +438,52 @@ fn parameterized_return_through_reordered_supertypes() {
     assert!(edges[0].0.ends_with("get(Long)"));
     assert!(edges[0].1.ends_with("get(T)"));
 }
+
+#[test]
+fn q106_tail() {
+    let rt =
+        shared::Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(64_000_000))).unwrap();
+    let facts = hyper_java_lsp::JavaFacts::install(&rt, 4_000_000).unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    for i in 0..513 {
+        files.insert(
+            doc(&format!("D{i}")).uri,
+            Arc::from(format!("class D{i} {{}}")),
+        );
+    }
+    files.insert(
+        doc("Api").uri,
+        Arc::from("interface Api {void run(Long id);}"),
+    );
+    files.insert(
+        doc("Z").uri,
+        Arc::from("class Z implements Api {public void run(Long id){} }"),
+    );
+    rt.apply(&[Change::Rescan { files }]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let q = v.query("tail", doc("Api"), None, 1);
+    let r = v.relations(&q, &Cancellation::default());
+    assert_eq!(r.items.len(), 1, "{r:?}");
+    let second = v.relations(&r.next_query("second").unwrap(), &Cancellation::default());
+    assert_eq!(second.items.len(), 1);
+    assert!(!second.has_more());
+    assert_eq!(second.items[0].kind, RelationKind::OverriddenBy);
+    assert_eq!(second.items[0].target.document.uri, doc("Z").uri);
+    assert!(
+        r.items
+            .iter()
+            .all(|e| e.target.document.uri == doc("Z").uri)
+    );
+}
+
+#[test]
+fn q106_large() {
+    let src = format!(
+        "/*{}*/\ninterface Api {{void run(Long id);}} class Z implements Api {{public void run(Long id){{}} }}",
+        "x".repeat(524289)
+    );
+    assert_eq!(overrides(&src).len(), 1);
+}

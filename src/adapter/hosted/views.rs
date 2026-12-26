@@ -67,9 +67,6 @@ impl<'a> Source<'a> {
     }
 }
 fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, Status> {
-    if s.len() > 512 * 1024 {
-        return Err(Status::Unsupported);
-    }
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -291,7 +288,7 @@ impl HostedProvider for JavaProvider {
         q: &HostedQuery,
         c: &Cancellation,
     ) -> HostedResult<Declaration> {
-        let rt = self.binding(h, q)?;
+        let _rt = self.binding(h, q)?;
         let s = q.scope();
         if !s.document.uri.ends_with(".java") {
             return Err(Status::Unsupported);
@@ -299,9 +296,6 @@ impl HostedProvider for JavaProvider {
         let snap = h
             .read(&s.session_id, &s.document.uri)
             .map_err(|_| Status::Error)?;
-        if snap.text.len() > rt.bytes / 8 {
-            return Err(Status::Unsupported);
-        }
         let f = self.file(s.document.clone(), &snap.text, c)?;
         page(
             q,
@@ -331,21 +325,13 @@ impl HostedProvider for JavaProvider {
             edits.epoch
         };
         paths.insert(s.document.uri.clone());
-        let limited = || {
-            Ok(Batch {
-                items: vec![],
-                next_cursor: None,
-                partial_reason: Some("Java relation analysis budget exceeded".into()),
-            })
-        };
-        if paths.len() > 512 {
-            return limited();
-        }
-        let mut budget = (rt.bytes / 8).min(4_000_000);
+        // Read the origin first. Only methods with a matching name can
+        // participate in either direction, but keep all nominal type edges.
+        paths.remove(&s.document.uri);
+        let mut names = BTreeSet::new();
         let mut files = Vec::new();
         let mut snapshots = Vec::new();
-        let mut count = 0;
-        for uri in paths {
+        for uri in std::iter::once(s.document.uri.clone()).chain(paths) {
             if c.cancelled() {
                 return Err(Status::Cancelled);
             }
@@ -353,11 +339,7 @@ impl HostedProvider for JavaProvider {
             if snap.revision != s.revision {
                 return Err(Status::Stale);
             }
-            let Some(left) = budget.checked_sub(snap.text.len()) else {
-                return limited();
-            };
-            budget = left;
-            let file = self.file(
+            let mut file = self.file(
                 Document {
                     uri,
                     version: snap.version,
@@ -365,10 +347,15 @@ impl HostedProvider for JavaProvider {
                 &snap.text,
                 c,
             )?;
-            count += file.rows.len();
-            if count > 8192 {
-                return limited();
+            if files.is_empty() {
+                names.extend(
+                    file.rows
+                        .iter()
+                        .filter(|d| d.kind == "method" && intersects(d.selection, q))
+                        .map(|d| d.name.clone()),
+                );
             }
+            file.retain_related(&names);
             files.push(file);
             snapshots.push(snap);
         }
@@ -393,6 +380,34 @@ impl HostedProvider for JavaProvider {
 }
 
 impl File {
+    fn retain_related(&mut self, names: &BTreeSet<String>) {
+        let mut indices = Vec::with_capacity(self.rows.len());
+        let mut next = 0;
+        self.rows.retain(|d| {
+            let keep = match d.kind.as_str() {
+                "constructor" => false,
+                "method" => names.contains(&d.name),
+                _ => true,
+            };
+            indices.push(keep.then_some(next));
+            next += usize::from(keep);
+            keep
+        });
+        self.rows.shrink_to_fit();
+        for (i, _) in &mut self.parents {
+            *i = indices[*i].expect("type retained");
+        }
+        self.eligible = self.eligible.iter().filter_map(|i| indices[*i]).collect();
+        self.vars = std::mem::take(&mut self.vars)
+            .into_iter()
+            .filter_map(|(i, v)| Some((indices[i]?, v)))
+            .collect();
+        self.bounds = std::mem::take(&mut self.bounds)
+            .into_iter()
+            .filter_map(|(i, v)| Some((indices[i]?, v)))
+            .collect();
+    }
+
     pub(super) fn bind(mut self, doc: Document) -> Self {
         self.doc = doc;
         self
@@ -637,17 +652,18 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
         .map(|d| d.name.as_str())
         .collect();
     let mut items = Vec::new();
-    let mut work = 50000usize;
-    let mut exhausted = false;
+    let offset = q
+        .cursor()
+        .unwrap_or("0")
+        .parse::<usize>()
+        .map_err(|_| Status::Stale)?;
+    let mut matched = 0usize;
     let mut emit = |src: &File, a: &Declaration, dst: &File, b: &Declaration, kind| {
-        if src.doc.uri == q.scope().document.uri
-            && intersects(a.selection, q)
-            && items.len()
-                <= q.scope().limit
-                    + q.cursor()
-                        .and_then(|v| v.parse::<usize>().ok())
-                        .unwrap_or(0)
-        {
+        if src.doc.uri == q.scope().document.uri && intersects(a.selection, q) {
+            matched += 1;
+            if matched <= offset || items.len() == q.scope().limit {
+                return;
+            }
             items.push(Relation {
                 source: src.endpoint(a),
                 target: dst.endpoint(b),
@@ -656,7 +672,7 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
             })
         }
     };
-    'files: for (f, idx) in types.values().flatten().copied() {
+    for (f, idx) in types.values().flatten().copied() {
         let class = &f.rows[idx];
         if f.unreliable
             || !f.eligible.contains(&idx)
@@ -678,11 +694,6 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                 if c.cancelled() {
                     return Err(Status::Cancelled);
                 }
-                if work == 0 {
-                    exhausted = true;
-                    break 'files;
-                }
-                work -= 1;
                 let compact = name.split_whitespace().collect::<String>();
                 let Some((base, args)) = applied(&compact) else {
                     continue;
@@ -735,11 +746,9 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
                 }
                 for m in f.methods(class) {
                     for n in api.methods(interface) {
-                        if work == 0 {
-                            exhausted = true;
-                            break 'files;
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
                         }
-                        work -= 1;
                         if m.name != n.name {
                             continue;
                         }
@@ -759,16 +768,18 @@ fn links(files: &[File], q: &HostedQuery, c: &Cancellation) -> HostedResult<Rela
             }
         }
     }
-    let mut batch = page(q, items, true)?;
-    if exhausted {
-        batch.partial_reason = Some("Java method comparison budget exceeded".into());
-        return Ok(batch);
+    if offset > matched {
+        return Err(Status::Stale);
     }
-    batch.partial_reason = Some(
-        "Explicit overrides only; inherited bodies, external and unresolved mappings omitted"
-            .into(),
-    );
-    Ok(batch)
+    let end = offset + items.len();
+    Ok(Batch {
+        items,
+        next_cursor: (end < matched).then(|| end.to_string()),
+        partial_reason: Some(
+            "Explicit overrides only; inherited bodies, external and unresolved mappings omitted"
+                .into(),
+        ),
+    })
 }
 
 // Versioned, Java-private representation. No change to H1 Declaration.
