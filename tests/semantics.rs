@@ -515,6 +515,7 @@ fn ruoyi_mapper_result_alias() {
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
     let docs = json!({"User.xml":read("ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"),
         "SysUserMapper.java":read("ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"),
+        "BaseEntity.java":read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/BaseEntity.java"),
         "SysUser.java":read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java")});
     for (needle, line) in [("SysUser\" id=", 22), ("userName\"", 36)] {
         let result = query(&docs, "User.xml", needle);
@@ -523,4 +524,62 @@ fn ruoyi_mapper_result_alias() {
         assert_eq!(result["items"][0]["uri"], "file:///src/SysUser.java");
         assert_eq!(result["items"][0]["range"]["start"]["line"], line);
     }
+    for (name, line, col) in [
+        ("createBy", 24, 19),
+        ("createTime", 28, 17),
+        ("updateBy", 31, 19),
+        ("updateTime", 35, 17),
+        ("remark", 38, 19),
+    ] {
+        let result = query(&docs, "User.xml", &format!("{name}\""));
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        let item = &result["items"][0];
+        assert_eq!(item["uri"], "file:///src/BaseEntity.java");
+        assert_eq!(item["range"]["start"], json!({"line":line,"character":col}));
+    }
+}
+
+#[test]
+fn mapper_inherited_property_follows_visible_superclass() {
+    let mut docs = json!({
+        "Mapper.xml":r#"<mapper namespace="p.Mapper"><resultMap id="row" type="User"><result property="createBy"/></resultMap><select id="load" resultMap="row"/></mapper>"#,
+        "Mapper.java":"package p; public interface Mapper { model.User load(); }",
+        "User.java":"package model; import shared.Audit; public class User extends Audit<Long> {}",
+        "Audit.java":"package shared; public class Audit<T> extends Base<T> {}",
+        "Base.java":"package shared; public class Base<T> { private T createBy; }",
+        "Fake.java":"package model; public class Base { private String createBy; }",
+        "src/test/java/TestBase.java":"package shared; public class Base { private String createBy; }"});
+    let check_target = |docs: &Value, path: &str| {
+        let result = query(docs, "Mapper.xml", "createBy");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["items"][0]["uri"], format!("file:///src/{path}"));
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"][0]["confidence"], "inferred");
+    };
+    check_target(&docs, "Base.java");
+    let mut provider = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let session = |id: &str| json!({"contract":"H1","operation":"definition","workspaceId":"W","sessionId":id,"revision":1,"requestId":"q","document":{"uri":"file:///src/Mapper.xml","version":1},"position":{"line":0,"character":docs["Mapper.xml"].as_str().unwrap().find("createBy").unwrap()}});
+    let audit = "file:///src/Audit.java";
+    provider
+        .change("A", audit, 2, "package shared; public class Audit<T> {}")
+        .unwrap();
+    assert_eq!(provider.query(&session("A"))["items"], json!([]));
+    assert_eq!(
+        provider.query(&session("B"))["items"][0]["uri"],
+        "file:///src/Base.java"
+    );
+    provider.close("A", audit);
+    assert_eq!(
+        provider.query(&session("A"))["items"][0]["uri"],
+        "file:///src/Base.java"
+    );
+    docs["Audit.java"] =
+        json!("package shared; public class Audit<T> extends Base<T> { private T createBy; }");
+    check_target(&docs, "Audit.java");
+    docs["User.java"] = json!("package model; public class User extends missing.Audit {}");
+    assert_eq!(query(&docs, "Mapper.xml", "createBy")["items"], json!([]));
+    docs["User.java"] =
+        json!("package model; public class User extends Loop {} class Loop extends User {}");
+    assert_eq!(query(&docs, "Mapper.xml", "createBy")["items"], json!([]));
 }
