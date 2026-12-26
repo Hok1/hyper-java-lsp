@@ -63,7 +63,7 @@ impl JavaFacts {
             if !uri.ends_with(".java") {
                 return Err(Error::Invalid);
             }
-            if text.len() > 512 * 1024 || 65536 + text.len() * 32 > working_bytes {
+            if working_bytes < 65536 {
                 return Err(Error::BudgetExceeded);
             }
             if c.cancelled() {
