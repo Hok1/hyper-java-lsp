@@ -508,4 +508,5 @@ impl HostServices for Attached {
         }
     }
 }
+mod editor;
 mod views;

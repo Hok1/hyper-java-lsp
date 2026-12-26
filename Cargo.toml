@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "8e1b28e568a1364865430d124597695585d1404b", default-features = false }
+hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "a66bcd7daee1aa2dc453b13e039af6b30d06cda8", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tree-sitter = "0.25"
