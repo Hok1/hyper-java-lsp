@@ -406,3 +406,35 @@ fn lombok_boolean_prefix() {
         json!([])
     );
 }
+
+#[test]
+fn nested_select_definition() {
+    let docs = json!({"Dao.xml":r#"<mapper namespace="p.Dao">
+<resultMap id="parent" type="p.Parent">
+<collection property="children" select="children"/>
+<association property="owner" select="p.Other.owner"/>
+<association property="missing" select="missing"/>
+</resultMap>
+<select id="children">select 1</select>
+<update id="missing">update t set x=1</update>
+</mapper>"#,
+"Other.xml":r#"<mapper namespace="p.Other"><select id="children"/><select id="owner"/></mapper>"#,
+"Dao.java":"package p; interface Dao { void children(); void missing(); }"});
+    check(&docs, "Dao.xml", "children\"/>", "Dao.xml", 6);
+    check(&docs, "Dao.xml", "owner\"/>", "Other.xml", 0);
+    assert_eq!(query(&docs, "Dao.xml", "missing\"/>")["items"], json!([]));
+    check(&docs, "Dao.xml", "children\">select", "Dao.java", 0);
+}
+
+#[test]
+#[ignore = "requires authorized mall snapshot"]
+fn mall_nested_selects() {
+    let xml=std::fs::read_to_string("target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-admin/src/main/resources/dao/PmsProductDao.xml").unwrap();
+    let docs = json!({"Dao.xml":xml});
+    for (name, line) in [
+        ("selectSubjectProductRelationByProductId", 37),
+        ("selectPrefrenceAreaProductRelationByProductId", 40),
+    ] {
+        check(&docs, "Dao.xml", name, "Dao.xml", line);
+    }
+}
