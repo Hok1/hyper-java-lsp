@@ -1393,3 +1393,138 @@ fn intermediate_override_and_generic_delegation() {
         page.items
     );
 }
+
+#[test]
+fn generic_interface_defaults() {
+    let src = "package app; import api.Repo; import api.Impl; class Caller { Repo r; Impl i; void f(Long id){ r.lookup(id); i.lookup(id); r.hidden(id); r.utility(id); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let root = "file:///fixture/Root.java";
+    rt.apply(&[saved(USE,src),
+        saved(API,"package api; public interface Repo extends Mid<Long> { String lookup(String key); }"),
+        saved("file:///fixture/Impl.java","package api; public class Impl implements Repo { public String lookup(String key){return key;} }"),
+        saved("file:///fixture/Mid.java","package api; public interface Mid<U> extends Root<U> {}"),
+        saved(root,"package api; public interface Root<T> { default T lookup(T id){return id;} private void hidden(Long id){} static void utility(Long id){} }"),
+        saved("file:///fixture/Fake.java","package fake; public interface Root<T> { default T lookup(T id){return id;} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |name: &str, n: usize| position(src, src.find(name).unwrap() + n).unwrap();
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    for receiver in ["r.lookup", "i.lookup"] {
+        let hover = query(Action::Hover(at(receiver, 2)));
+        assert!(
+            matches!(&hover.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==root && signature=="lookup(Long)"),
+            "{:?}",
+            hover.items
+        );
+    }
+    let page = query(Action::Completion {
+        position: at("r.lookup", 4),
+        trigger: None,
+    });
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{label,..},Entry::Completion{label:second,type_name:Some(ty),..}] if label=="lookup(String)" && second=="lookup(Long)" && ty=="Long"),
+        "{:?}",
+        page.items
+    );
+    let page = query(Action::SignatureHelp(at("r.lookup", 9)));
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures.len()==2 && signatures[*active_signature]=="lookup(Long)")
+    );
+    for name in ["r.hidden", "r.utility"] {
+        assert!(query(Action::Hover(at(name, 2))).items.is_empty());
+    }
+    let old = query(Action::Hover(at("r.lookup", 2)));
+    rt.apply(&[Change::Edit{session:"S".into(),document:Document{uri:API.into(),version:2},text:"package api; public interface Repo extends Mid<Long>, Other {} interface Other { Long lookup(Long n); }".into()}]).unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    assert!(query(Action::Hover(at("r.lookup", 2))).items.is_empty());
+    rt.apply(&[Change::Edit{session:"S".into(),document:Document{uri:API.into(),version:3},text:"package api; public interface Repo extends Mid<Long> { default Long lookup(Long n){return n;} }".into()}]).unwrap();
+    let hover = query(Action::Hover(at("r.lookup", 2)));
+    assert!(
+        matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==API && source.document.version==3)
+    );
+    // A second path to a more specific interface must not select Root.
+    let impl_uri = "file:///fixture/Impl.java";
+    rt.apply(&[
+        saved(impl_uri,"package api; public class Impl extends Parent implements MoreSpecific {}"),
+        saved("file:///fixture/MoreSpecific.java","package api; public interface MoreSpecific extends Root<Long> { default Long lookup(Long id){return id;} }"),
+        saved("file:///fixture/Parent.java","package api; public class Parent implements Root<Long> {}")
+    ]).unwrap();
+    assert!(query(Action::Hover(at("i.lookup", 2))).items.is_empty());
+    rt.apply(&[saved("file:///fixture/Parent.java","package api; public class Parent implements Root<Long> { public Long lookup(Long id){return id;} }")]).unwrap();
+    let actual = query(Action::Hover(at("i.lookup", 2)));
+    assert!(
+        matches!(&actual.items[..],[Entry::Hover{source,..}] if source.document.uri.ends_with("/Parent.java"))
+    );
+}
+
+#[test]
+#[ignore = "authorized mall caller and repository with a synthetic parent interface"]
+fn mall_repository_missing_then_synthetic_parent() {
+    let root = std::path::Path::new(
+        "target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f/mall-portal/src/main/java/com/macro/mall/portal",
+    );
+    let caller =
+        std::fs::read_to_string(root.join("service/impl/MemberReadHistoryServiceImpl.java"))
+            .unwrap();
+    let repo =
+        std::fs::read_to_string(root.join("repository/MemberReadHistoryRepository.java")).unwrap();
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, &caller),
+        saved(API, &repo),
+        saved(
+            "file:///fixture/Fake.java",
+            "package fake; public interface MongoRepository<T,ID>{ void deleteAll(T item); }",
+        ),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = position(&caller, caller.find("deleteAll(deleteList)").unwrap() + 10).unwrap();
+    assert_eq!(at.line, 68);
+    let help = || {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::SignatureHelp(at),
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let missing = help();
+    assert_eq!(missing.status, Status::Partial);
+    assert!(missing.items.is_empty());
+    rt.apply(&[saved("file:///fixture/Synthetic.java","package org.springframework.data.mongodb.repository; public interface MongoRepository<T,ID>{ void deleteAll(java.lang.Iterable<T> items); }")]).unwrap();
+    let page = help();
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["deleteAll(java.lang.Iterable<com.macro.mall.portal.domain.MemberReadHistory>)"]),
+        "{:?}",
+        page.items
+    );
+}
