@@ -331,3 +331,17 @@ fn non_exported_maven_dependencies() {
         }
     }
 }
+
+#[test]
+fn nested_map_key_keeps_value_owner() {
+    let docs = json!({"C.java":"package p; import java.util.Map; import m.User; class C { Map<Map<String, Long>, User> users; void go(Map<String,Long> key){users.get(key).save();} }","User.java":"package m; public class User { public void save(){} }","Other.java":"package p; class Other { void save(){} }"});
+    check(&docs, "C.java", "save()", "User.java", 0);
+}
+
+#[test]
+fn nested_map_value_must_not_alias_a_local_class() {
+    for ty in ["T", "java.lang.reflect.Method"] {
+        let docs = json!({"C.java":format!("package p; import java.util.Map; class C<T> {{ Map<Map<String, Long>, {ty}> users; void go(Map<String,Long> key){{users.get(key).save();}} }}"),"T.java":"package p; class T { void save(){} }","Method.java":"package reflect; public class Method { public void save(){} }"});
+        assert_eq!(query(&docs, "C.java", "save()")["items"], json!([]), "{ty}");
+    }
+}

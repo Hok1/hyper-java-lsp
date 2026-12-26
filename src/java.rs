@@ -65,7 +65,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
         if let Some(i) = imports.get(t) {
             return i.to_string();
         }
-        if let Some(name) = t.strip_prefix("java.lang.") {
+        if let Some(name) = t.strip_prefix("java.lang.").filter(|v| !v.contains('.')) {
             return name.into();
         }
         if matches!(
@@ -98,21 +98,45 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
             format!("{package}.{t}")
         }
     };
-    let qualify = |t: &str| -> String {
-        if let Some((base, inner)) = t.strip_suffix('>').and_then(|v| v.split_once('<'))
-            && !inner.contains('<')
-        {
-            let args = inner
-                .split(',')
-                .map(|a| qualify_name(a.trim()))
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("{}<{args}>", qualify_name(base))
-        } else {
-            qualify_name(t)
-        }
-    };
     while let Some((n, mut owner, anonymous)) = stack.pop() {
+        let qualify = |t: &str| -> String {
+            if !t.ends_with('>') || !t.contains('<') {
+                return qualify_name(t);
+            }
+            let mut parameters = Vec::new();
+            let mut scope = Some(n);
+            while let Some(node) = scope {
+                if let Some(params) = field(node, "type_parameters") {
+                    for param in children(params) {
+                        if let Some(name) = children(param)
+                            .into_iter()
+                            .find(|child| child.kind() == "type_identifier")
+                        {
+                            parameters.push(text(name));
+                        }
+                    }
+                }
+                scope = node.parent();
+            }
+            let mut out = String::new();
+            for token in t.split_inclusive(['<', '>', ',']) {
+                let raw = token.trim_end_matches(['<', '>', ',']);
+                let name = raw.trim();
+                if !name.is_empty() {
+                    let part = if parameters.contains(&name) {
+                        "?".to_owned()
+                    } else {
+                        qualify_name(name)
+                    };
+                    if out.len() + part.len() > 4096 {
+                        return t.to_owned();
+                    }
+                    out.push_str(&part);
+                }
+                out.push_str(&token[raw.len()..]);
+            }
+            out
+        };
         let anonymous = anonymous
             || (n.kind() == "class_body"
                 && n.parent().is_some_and(|p| {
@@ -866,4 +890,29 @@ fn logger(s: &str, n: Node, owner: &str, call: bool) -> Site {
         call,
         args: Box::default(),
     }
+}
+
+// Split only outer arguments, preserving nested invariant type arguments.
+pub(crate) fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
+    let Some((base, args)) = name.split_once('<') else {
+        return Some((name, Vec::new()));
+    };
+    let mut depth = 0i32;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let args = args.strip_suffix('>')?;
+    for (i, ch) in args.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth == 0 => return None,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&args[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&args[start..]);
+    (depth == 0 && parts.iter().all(|a| !a.is_empty())).then_some((base, parts))
 }

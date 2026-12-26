@@ -462,23 +462,17 @@ impl Provider {
                 });
             if let Some(chain) = chain.filter(|_| !builder) {
                 for step in chain.iter().rev() {
-                    if let Some((base, args)) =
-                        resolved.strip_suffix('>').and_then(|s| s.split_once('<'))
-                    {
-                        match (base, step.name.as_str(), step.arity) {
+                    if let Some((base, args)) = crate::java::applied(resolved) {
+                        match (base, step.name.as_str(), step.arity, args.as_slice()) {
                             (
                                 "java.util.List" | "java.util.ArrayList" | "java.util.LinkedList",
                                 "get",
                                 1,
+                                [value],
                             )
-                            | ("java.util.Optional", "get", 0) => {
-                                resolved = args;
-                                continue;
-                            }
-                            ("java.util.Map" | "java.util.HashMap", "get", 1)
-                                if args.contains(',') =>
-                            {
-                                resolved = args.split_once(',').unwrap().1;
+                            | ("java.util.Optional", "get", 0, [value])
+                            | ("java.util.Map" | "java.util.HashMap", "get", 1, [_, value]) => {
+                                resolved = value;
                                 continue;
                             }
                             _ => {}

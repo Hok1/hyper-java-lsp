@@ -1,4 +1,5 @@
 use super::{JavaProvider, Runtime};
+use crate::java::applied;
 use crate::{children, field};
 use hyper_lsp_core::{
     Cancellation, Confidence, Document, Handle, Position, Range, Status, hosted::*,
@@ -438,9 +439,7 @@ impl File {
         let (base, args) = applied(receiver)?;
         if self.unreliable
             || args.is_empty()
-            || args
-                .iter()
-                .any(|a| a.contains(['?', '<', '>']) || a.is_empty())
+            || args.iter().any(|a| a.contains('?') || a.is_empty())
         {
             return None;
         }
@@ -594,31 +593,6 @@ fn canonical(file: &File, ty: &str, env: &Bindings, types: &Types) -> Option<Str
     }
     Some(out)
 }
-// Split only outer arguments, preserving nested invariant type arguments.
-fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
-    let Some((base, args)) = name.split_once('<') else {
-        return Some((name, Vec::new()));
-    };
-    let mut depth = 0i32;
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let args = args.strip_suffix('>')?;
-    for (i, ch) in args.char_indices() {
-        match ch {
-            '<' => depth += 1,
-            '>' if depth == 0 => return None,
-            '>' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(&args[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&args[start..]);
-    (depth == 0 && parts.iter().all(|a| !a.is_empty())).then_some((base, parts))
-}
-
 // Traverse instantiated nominal edges. Never erase arguments to prove covariance.
 fn subtype(actual: &str, expected: &str, types: &Types, c: &Cancellation) -> bool {
     if actual == expected {
