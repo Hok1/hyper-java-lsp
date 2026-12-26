@@ -1194,3 +1194,83 @@ fn nested_dependency_members() {
         matches!(&query(Action::Hover(at("a.get"))).items[..],[Entry::Hover{source,..}] if source.document.uri==api)
     );
 }
+
+#[test]
+fn inherited_receiver_members() {
+    let src = "package app; import model.User; class Caller { User user; void f(Long id){ user.find(id); } }";
+    let base = "file:///fixture/Base.java";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE,src),
+        saved(API,"package model; public class User extends Audit { public String find(String key){return key;} }"),
+        saved("file:///fixture/Audit.java","package model; import repo.Base; public class Audit extends Base<Long> {}"),
+        saved(base,"package repo; public class Base<T> { public T find(T key){return key;} public String find(String key){return key;} private T find(Integer i){return null;} }"),
+        saved("file:///fixture/Other.java","package other; public class Base {public void find(Long id){} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let call = src.find("find(").unwrap();
+    let at = |n| position(src, call + n).unwrap();
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let completion = query(Action::Completion {
+        position: at(2),
+        trigger: None,
+    });
+    let labels: Vec<_> = completion
+        .items
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Completion {
+                label, type_name, ..
+            } => Some((label.as_str(), type_name.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("find(String)", Some("String")),
+            ("find(Long)", Some("Long"))
+        ]
+    );
+    let hover = query(Action::Hover(at(1)));
+    assert!(
+        matches!(&hover.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==base && signature=="find(Long)"),
+        "{:?}",
+        hover.items
+    );
+    let hints = query(Action::SignatureHelp(at(5)));
+    assert!(
+        matches!(&hints.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures.len()==2 && signatures[*active_signature]=="find(Long)")
+    );
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: base.into(),
+            version: 2,
+        },
+        text: "package repo; public class Base<T> { public T find(Integer key){return null;} }"
+            .into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&hover, &c), Err(Status::Stale));
+    assert!(query(Action::Hover(at(1))).items.is_empty());
+    assert!(query(Action::Diagnostics(Scope::File)).items.is_empty());
+}
