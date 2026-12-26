@@ -465,7 +465,18 @@ impl EditorProvider for JavaProvider {
                 inherited(chain, owner, prefix, &mut emit)?;
                 return Ok(out);
             }
-            let calls = unit.sites.iter().filter(|s| s.kind == "method" && s.call);
+            let diagnostics = matches!(
+                q.action,
+                Action::Diagnostics(_) | Action::CodeActions { .. }
+            );
+            // The owner stored for a chain is its initial receiver. That type
+            // cannot establish what a later invocation accepts.
+            let calls = unit.sites.iter().enumerate().filter_map(|(i, site)| {
+                (site.kind == "method"
+                    && site.call
+                    && !(diagnostics && unit.chains.contains_key(&i)))
+                .then_some(site)
+            });
             let mut active = None;
             let selected = match q.action {
                 Action::SignatureHelp(pos) => {
@@ -515,10 +526,6 @@ impl EditorProvider for JavaProvider {
                 }
                 _ => None,
             };
-            let diagnostics = matches!(
-                q.action,
-                Action::Diagnostics(_) | Action::CodeActions { .. }
-            );
             let mut generic_owners: std::collections::HashMap<&str, usize> = selected
                 .iter()
                 .filter(|_| diagnostics)
