@@ -1393,3 +1393,62 @@ fn intermediate_override_and_generic_delegation() {
         page.items
     );
 }
+
+#[test]
+fn generic_interface_defaults() {
+    let src = "package app; import api.Repo; import api.Impl; class Caller { Repo r; Impl i; void f(Long id){ r.lookup(id); i.lookup(id); r.hidden(id); r.utility(id); } }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let root = "file:///fixture/Root.java";
+    rt.apply(&[saved(USE,src),
+        saved(API,"package api; public interface Repo extends Mid<Long> { String lookup(String key); }"),
+        saved("file:///fixture/Impl.java","package api; public class Impl implements Repo { public String lookup(String key){return key;} }"),
+        saved("file:///fixture/Mid.java","package api; public interface Mid<U> extends Root<U> {}"),
+        saved(root,"package api; public interface Root<T> { default T lookup(T id){return id;} private void hidden(Long id){} static void utility(Long id){} }"),
+        saved("file:///fixture/Fake.java","package fake; public interface Root<T> { default T lookup(T id){return id;} }")
+    ]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |name: &str, n: usize| position(src, src.find(name).unwrap() + n).unwrap();
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    for receiver in ["r.lookup", "i.lookup"] {
+        let hover = query(Action::Hover(at(receiver, 2)));
+        assert!(
+            matches!(&hover.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==root && signature=="lookup(Long)"),
+            "{:?}",
+            hover.items
+        );
+    }
+    let page = query(Action::Completion {
+        position: at("r.lookup", 4),
+        trigger: None,
+    });
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{label,..},Entry::Completion{label:second,type_name:Some(ty),..}] if label=="lookup(String)" && second=="lookup(Long)" && ty=="Long"),
+        "{:?}",
+        page.items
+    );
+    let page = query(Action::SignatureHelp(at("r.lookup", 9)));
+    assert!(
+        matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures.len()==2 && signatures[*active_signature]=="lookup(Long)")
+    );
+    for name in ["r.hidden", "r.utility"] {
+        assert!(query(Action::Hover(at(name, 2))).items.is_empty());
+    }
+}
