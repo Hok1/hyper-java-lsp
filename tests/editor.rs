@@ -428,3 +428,121 @@ fn import_collision_preserves_selected_owner() {
         assert!(result.items.iter().any(|i|matches!(i,Entry::Completion{qualified_name,replace,imports,..} if *qualified_name==name&&replace.insert==name&&imports.is_empty())),"{src}");
     }
 }
+
+#[test]
+fn manual_format() {
+    let src = "class Caller {\r\nvoid f() {\r\nString s = \"}\"; // {\r\nString t = \"\"\"\r\n   }\r\n  \"\"\";\r\n}\r\n}\r\n";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, src)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let format = |selection, style: &str| {
+        e.run(
+            e.query(
+                "fmt",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Format {
+                    selection,
+                    style: style.into(),
+                    newline: "\r\n".into(),
+                },
+                20,
+            ),
+            &c,
+        )
+    };
+    let page = format(None, "default");
+    assert_eq!(page.status, Status::Partial);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("{:?}", page.status)
+    };
+    assert_eq!(
+        edits
+            .iter()
+            .map(|e| (e.range.start.line, e.insert.len()))
+            .collect::<Vec<_>>(),
+        [(1, 4), (2, 8), (3, 8), (6, 4)]
+    );
+    assert_eq!(
+        apply_edits(src, edits).unwrap(),
+        "class Caller {\r\n    void f() {\r\n        String s = \"}\"; // {\r\n        String t = \"\"\"\r\n   }\r\n  \"\"\";\r\n    }\r\n}\r\n"
+    );
+    let selection = Range {
+        start: Position {
+            line: 2,
+            character: 0,
+        },
+        end: Position {
+            line: 3,
+            character: 0,
+        },
+    };
+    let page = format(Some(selection), "default");
+    assert!(
+        matches!(&page.items[..],[Entry::Format{edits,..}] if edits.len()==1 && edits[0].range.start.line==2)
+    );
+    assert_eq!(format(None, "unknown").status, Status::Unsupported);
+    rt.apply(&[saved(USE, "class Caller {}")]).unwrap();
+    assert_eq!(e.revalidate(&page, &c), Err(Status::Stale));
+}
+
+#[test]
+#[ignore = "requires authorized local RuoYi source"]
+fn ruoyi_format_selection() {
+    let original=std::fs::read_to_string("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java").unwrap();
+    let changed = original.replacen(
+        "    public SysUser selectUserById(",
+        "  public SysUser selectUserById(",
+        1,
+    );
+    assert_ne!(changed, original);
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(API, &changed)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let format = |character| {
+        let selection = Some(Range {
+            start: Position {
+                line: 51,
+                character,
+            },
+            end: Position {
+                line: 52,
+                character: 0,
+            },
+        });
+        e.run(
+            e.query(
+                "fmt",
+                Some(Document {
+                    uri: API.into(),
+                    version: 1,
+                }),
+                Action::Format {
+                    selection,
+                    style: "default".into(),
+                    newline: "\n".into(),
+                },
+                20,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    assert!(format(1).items.is_empty());
+    let page = format(0);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("{:?}", page.status)
+    };
+    assert_eq!(edits.len(), 1);
+    assert_eq!(apply_edits(&changed, edits).unwrap(), original);
+}

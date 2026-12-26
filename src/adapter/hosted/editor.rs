@@ -33,6 +33,7 @@ impl EditorProvider for JavaProvider {
                     Kind::Hover,
                     Kind::Completion,
                     Kind::CodeActions,
+                    Kind::Format,
                 ]
             } else {
                 vec![]
@@ -59,6 +60,20 @@ impl EditorProvider for JavaProvider {
             .map_err(status)?;
         if q.workspace_id != self.workspace || q.revision != h.revision() {
             return Err(Status::Stale);
+        }
+        if let Action::Format {
+            selection, style, ..
+        } = &q.action
+        {
+            let d = q.document.as_ref().ok_or(Status::Unsupported)?;
+            if !d.uri.ends_with(".java") || style != "default" {
+                return Err(Status::Unsupported);
+            }
+            let snap = h.read(&q.session_id, &d.uri).map_err(status)?;
+            if snap.version != d.version {
+                return Err(Status::Stale);
+            }
+            return indent(&snap.text, *selection, c);
         }
         let (mut paths, _) =
             super::inventory(h, &q.session_id, q.revision, c, self.manifest_required)
@@ -597,4 +612,76 @@ impl ImportContext {
             imports,
         }))
     }
+}
+
+// Only touch indentation before direct block children. Continuations,
+// multiline token interiors and unbraced control flow retain their layout.
+fn indent(text: &str, selection: Option<Range>, c: &Cancellation) -> Outcome<Batch> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .map_err(|_| Status::Error)?;
+    let tree = parser.parse(text, None).ok_or(Status::Error)?;
+    if tree.root_node().has_error() {
+        return Err(Status::Unsupported);
+    }
+    let mut stack = vec![(tree.root_node(), 0usize)];
+    let mut edits = Vec::new();
+    while let Some((node, depth)) = stack.pop() {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        let body = matches!(
+            node.kind(),
+            "class_body" | "interface_body" | "block" | "constructor_body" | "enum_body"
+        );
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            let inner = depth + usize::from(body && !matches!(child.kind(), "{" | "}"));
+            if child.child_count() > 0 {
+                stack.push((child, inner));
+            }
+            if !body || child.kind() == "{" {
+                continue;
+            }
+            let at = child.start_position();
+            let prefix = &text[child.start_byte() - at.column..child.start_byte()];
+            if !prefix.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+                continue;
+            }
+            let line = at.row as u32;
+            let range = Range {
+                start: Position { line, character: 0 },
+                end: Position {
+                    line,
+                    character: at.column as u32,
+                },
+            };
+            if selection
+                .is_some_and(|s| range.start < s.start || range.start >= s.end || range.end > s.end)
+            {
+                continue;
+            }
+            let insert = "    ".repeat(inner);
+            if prefix != insert {
+                edits.push(Edit {
+                    range,
+                    expected: prefix.into(),
+                    insert,
+                });
+            }
+        }
+    }
+    edits.sort_unstable_by_key(|e| e.range.start);
+    let mut batch = Batch {
+        partial_reason: Some("Java block indentation only".into()),
+        ..Default::default()
+    };
+    if !edits.is_empty() {
+        batch.items.push(Entry::Format {
+            id: "java.indent".into(),
+            edits,
+        });
+    }
+    Ok(batch)
 }
