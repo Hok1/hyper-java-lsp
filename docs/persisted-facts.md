@@ -1,6 +1,6 @@
-# Java v0.1.3 共享事实与可选持久化
+# Java v0.1.4 共享事实与可选持久化
 
-Windows x64，Core 27de6fd9ac58bda3bf256ddd8e1f57b82f88e5c9。默认库和预编译 CLI 使用内存。需要磁盘复用时从同版源码构建，预先创建仅当前用户可访问的项目外专用目录。以下 PowerShell 示例中的环境变量为该目录的绝对路径和宿主分配的稳定授权域 ID。
+Windows x64，Core 8e1b28e568a1364865430d124597695585d1404b。默认库和预编译 CLI 使用内存。需要磁盘复用时从同版源码构建，预先创建仅当前用户可访问的项目外专用目录。以下 PowerShell 示例中的环境变量为该目录的绝对路径和宿主分配的稳定授权域 ID。
 
 ~~~powershell
 cargo build --locked --features persistent
@@ -11,6 +11,12 @@ cargo build --locked --features persistent
 请求 URI 须属于当前根。stdout 保留原结果，stderr 报告 JSON 命中、解析、写入、磁盘状态和租约峰值。未编译功能或 stdio 指定缓存参数会报错。CLI 每次重读授权源码，使用共享提取器还原一次性查询所需 Unit 和路由。Maven、XML、配置和跨文件求解仍按当前输入处理。缓存含符号、表达式和路径等敏感事实，目录禁止共享、上传或放在项目内。
 
 宿主每授权域及 Worktree 持有一个 Core Runtime。默认 new，显式启用 persistent 后可使用 open_cached。调用一次 JavaFacts::install_configured，提供非秘密的稳定分析配置标识。宿主 apply 已授权 Rescan 或 Saved，按会话调用 java.provider(rt.session(id)?)，按原 H1 或 Hosted 接口查询。仅以 Edit 传草稿。依赖变化时调用 rt.invalidate(java.analysis(), affected_uris)，撤权使用 try_revoke。关闭须释放 Provider、会话及 Runtime。拒绝旧目录时先重新确认权限，再用新目录或内存冷启动。检查 cache_stats 的 reserved_bytes 和 last_error 识别磁盘降级。无 Java 私有长期数据库。
+
+## v0.1.4 有界批量事实
+
+Windows x64 启用 persistent 后，宿主可对同一 Runtime 已授权的已保存文件分组，每组 1 至 32 个不同 URI。先用 session.view(java.analysis(), uri) 创建当前会话的视图，再调用 session.facts_batch(&views, &cancel)。同会话的 JavaProvider 可直接复用这些事实。此路径由宿主按需调用，普通查询不自动预热。保留原预算和 Java 提取版本 3，不另建语言索引。
+
+先消费本批结果并释放引用，再按记录的代次调用 release_saved。遇到取消、过期、草稿、预算不足或写入失败时不得将该组计作完整覆盖。各组独立提交，宿主在交付前仍须核对完整授权清单。测试 batched_java_facts_feed_routes_across_restarts 对两个文件核对批量和单项事实引用、路由结果、释放及重开后的解析次数。
 
 ## 分批释放已保存源码
 

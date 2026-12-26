@@ -169,6 +169,15 @@ fn real_provider_restart() {
 
 #[test]
 fn route_restart_changes_only_one_saved_file() {
+    check_route_restart(false);
+}
+
+#[test]
+fn batched_java_facts_feed_routes_across_restarts() {
+    check_route_restart(true);
+}
+
+fn check_route_restart(batch: bool) {
     let dir = Cache::new();
     for (path, parses, hits) in [
         ("/list", 2, 0),
@@ -184,7 +193,20 @@ fn route_restart_changes_only_one_saved_file() {
                 text: format!(r#"@RequestMapping("/api") class {name} {{ @GetMapping("{suffix}") void run(){{}} }}"#).into(),
             }]).unwrap();
         }
-        let p = java.provider(rt.session("A").unwrap());
+        let session = rt.session("A").unwrap();
+        let uris = ["file:///fixture/B.java", "file:///fixture/A.java"];
+        let cancel = Cancellation::default();
+        let revision = session.revision();
+        if batch {
+            let views = uris.map(|uri| session.view(java.analysis(), uri).unwrap());
+            let facts = session.facts_batch(&views, &cancel).unwrap();
+            assert_eq!(facts.len(), views.len());
+            for (view, fact) in views.iter().zip(facts) {
+                assert!(Arc::ptr_eq(&fact, &session.facts(view, &cancel).unwrap()));
+            }
+            assert_eq!(java.parses(), parses);
+        }
+        let p = java.provider(session.clone());
         let h = p.attach("W", Value::Null, 4_000_000).unwrap();
         let req = serde_json::from_value(serde_json::json!({
             "contract":"H1","operation":"routes","query":"/","workspaceId":"W",
@@ -203,6 +225,14 @@ fn route_restart_changes_only_one_saved_file() {
         }
         assert_eq!(java.parses(), parses);
         assert_eq!(rt.cache_stats().unwrap().hits, hits);
+        if batch {
+            assert!(
+                rt.release_saved(&session, revision, &uris, &cancel)
+                    .unwrap()
+                    > 0
+            );
+            assert!(h.list().is_empty());
+        }
         p.release(&h, None, "done");
     }
 }
