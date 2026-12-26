@@ -345,3 +345,64 @@ fn nested_map_value_must_not_alias_a_local_class() {
         assert_eq!(query(&docs, "C.java", "save()")["items"], json!([]), "{ty}");
     }
 }
+
+#[test]
+fn lombok_boolean_prefix() {
+    let docs = json!({"C.java":"class C { Flag f; void go(boolean active){ f.isEnabled(); f.setEnabled(active); f.isIsEnabled(); f.setIsEnabled(true); f.getIsReady(); f.isReady(); f.isIsland(); } }",
+        "Flag.java":"import lombok.Data; @Data class Flag {\n boolean isEnabled;\n Boolean isReady;\n boolean island;\n}"});
+    for (call, line) in [
+        ("isEnabled()", 1),
+        ("setEnabled(", 1),
+        ("getIsReady()", 2),
+        ("isIsland()", 3),
+    ] {
+        let result = query(&docs, "C.java", call);
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+        let item = &result["items"][0];
+        assert_eq!(item["confidence"], "exact");
+        assert_eq!(item["uri"], "file:///src/Flag.java");
+        assert_eq!(item["range"]["start"]["line"], line);
+    }
+    for call in ["isIsEnabled()", "setIsEnabled(", "isReady()"] {
+        assert_eq!(query(&docs, "C.java", call)["items"], json!([]), "{call}");
+    }
+    let mut invalid = docs.clone();
+    invalid["C.java"] = json!("class C { Flag f; void go(String value){ f.setEnabled(value); } }");
+    assert_eq!(query(&invalid, "C.java", "setEnabled(")["items"], json!([]));
+    invalid["C.java"] = docs["C.java"].clone();
+    invalid["Flag.java"] =
+        json!("import lombok.Data; @Data class Flag { final boolean isEnabled = true; }");
+    assert_eq!(query(&invalid, "C.java", "setEnabled(")["items"], json!([]));
+    for (field, call) in [
+        ("static boolean isEnabled;", "isEnabled()"),
+        (
+            "@lombok.Getter(lombok.AccessLevel.NONE) boolean isEnabled;",
+            "isEnabled()",
+        ),
+        (
+            "@lombok.Setter(lombok.AccessLevel.NONE) boolean isEnabled;",
+            "setEnabled(",
+        ),
+        (
+            "boolean isEnabled; boolean getEnabled(){return false;}",
+            "isEnabled()",
+        ),
+    ] {
+        invalid["Flag.java"] = json!(format!(
+            "import lombok.Data; @Data class Flag {{ {field} }}"
+        ));
+        assert_eq!(
+            query(&invalid, "C.java", call)["items"],
+            json!([]),
+            "{field}"
+        );
+    }
+    let mut conflict = docs.clone();
+    conflict["Flag.java"] =
+        json!("import lombok.Data; @Data class Flag { boolean enabled; boolean isEnabled; }");
+    assert_eq!(
+        query(&conflict, "C.java", "isEnabled()")["items"],
+        json!([])
+    );
+}

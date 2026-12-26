@@ -654,13 +654,30 @@ impl Provider {
                             hit.name.clone(),
                             hit.args.len(),
                         )) == Some(&x.name)
-                        && !f.sites.iter().any(|v| {
-                            !v.call
-                                && v.kind == "method"
-                                && v.owner == hit.owner
-                                && v.name == hit.name
-                                && v.args.len() == hit.args.len()
-                        });
+                        && {
+                            let boolean = f
+                                .types
+                                .iter()
+                                .any(|(idx, ty)| *idx == site_index && ty == "boolean");
+                            let alternate = boolean
+                                .then(|| hit.name.strip_prefix("is"))
+                                .flatten()
+                                .map(|tail| format!("get{tail}"));
+                            (!boolean
+                                || hit.args.is_empty()
+                                || matches!(
+                                    hit.args[0].as_str(),
+                                    "boolean" | "Boolean" | "java.lang.Boolean" | "?"
+                                ))
+                                && !f.sites.iter().any(|v| {
+                                    !v.call
+                                        && v.kind == "method"
+                                        && v.owner == hit.owner
+                                        && (v.name == hit.name
+                                            || Some(&v.name) == alternate.as_ref())
+                                        && v.args.len() == hit.args.len()
+                                })
+                        };
                     if let Some((ty, qualifier)) = injection {
                         if let Some(bean) = f.beans.get(&site_index)
                             && (bean.ty == *ty
