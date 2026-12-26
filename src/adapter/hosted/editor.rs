@@ -1,3 +1,4 @@
+mod style;
 use super::{JavaProvider, status};
 use crate::{Site, Unit, maven};
 use hyper_lsp_core::{Cancellation, Handle, Position, Range, Status, byte_offset, editor::*};
@@ -43,7 +44,7 @@ impl EditorProvider for JavaProvider {
     }
     fn query(&self, h: &Handle, q: &Query, c: &Cancellation) -> Outcome<Batch> {
         let shared = self.shared.as_ref().ok_or(Status::Unsupported)?;
-        let _rt = self
+        let runtime = self
             .handles
             .lock()
             .map_err(|_| Status::Error)?
@@ -73,7 +74,8 @@ impl EditorProvider for JavaProvider {
             if snap.version != d.version {
                 return Err(Status::Stale);
             }
-            return indent(&snap.text, *selection, c);
+            let pad = style::indentation(h, q, &d.uri, c)?;
+            return indent(&snap.text, *selection, c, &pad, h, runtime.bytes);
         }
         let (mut paths, _) = super::inventory(h, &q.session_id, q.revision, c).map_err(status)?;
         paths.sort();
@@ -668,7 +670,15 @@ impl ImportContext {
 
 // Only touch indentation before direct block children. Continuations,
 // multiline token interiors and unbraced control flow retain their layout.
-fn indent(text: &str, selection: Option<Range>, c: &Cancellation) -> Outcome<Batch> {
+fn indent(
+    text: &str,
+    selection: Option<Range>,
+    c: &Cancellation,
+    pad: &str,
+    h: &Handle,
+    mut available: usize,
+) -> Outcome<Batch> {
+    let mut allowances = Vec::new();
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -714,8 +724,19 @@ fn indent(text: &str, selection: Option<Range>, c: &Cancellation) -> Outcome<Bat
             {
                 continue;
             }
-            let insert = "    ".repeat(inner);
-            if prefix != insert {
+            let len = pad.len().checked_mul(inner).ok_or(Status::BudgetExceeded)?;
+            if prefix.len() != len || !prefix.bytes().all(|b| b == pad.as_bytes()[0]) {
+                let bytes = len
+                    .saturating_add(prefix.len())
+                    .saturating_add(std::mem::size_of::<Edit>());
+                if bytes > available {
+                    let more = bytes - available;
+                    allowances.push(h.reserve(more).map_err(status)?);
+                    available = 0;
+                } else {
+                    available -= bytes;
+                }
+                let insert = pad.repeat(inner);
                 edits.push(Edit {
                     range,
                     expected: prefix.into(),

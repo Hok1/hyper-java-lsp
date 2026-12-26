@@ -580,3 +580,50 @@ fn structure_reuses_released_fact_after_restart() {
     assert_eq!(rt.cache_stats().unwrap().hits, 1);
     assert!(s.handle().list().is_empty());
 }
+
+#[test]
+fn format_from_manifest_only_reads_authorized_ancestors() {
+    use hyper_lsp_core::editor::*;
+    struct Project;
+    impl WorkspaceFiles for Project {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f("file:///fixture/.editorconfig")?;
+            f(API)?;
+            f("file:///fixture/other/.editorconfig")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                "file:///fixture/.editorconfig" => Ok("[*.java]\nindent_size=2".into()),
+                API => Ok("interface Api {\nvoid test();\n}".into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    let p = java.provider_with_files(s.clone(), Arc::new(Project));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let page = e.run(
+        e.query(
+            "fmt",
+            Some(Document {
+                uri: API.into(),
+                version: 1,
+            }),
+            Action::Format {
+                selection: None,
+                style: "default".into(),
+                newline: "\n".into(),
+            },
+            20,
+        ),
+        &Cancellation::default(),
+    );
+    assert!(
+        matches!(&page.items[..],[Entry::Format{edits,..}] if edits.len()==1&&edits[0].insert=="  ")
+    );
+    assert!(s.handle().list().is_empty());
+}

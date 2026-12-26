@@ -823,3 +823,111 @@ fn inherited_source_draft() {
         matches!(&query(Action::SignatureHelp(at("id);"))).items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["run(String)"])
     );
 }
+
+#[test]
+fn authorized_project_indent() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let uri = "file:///fixture/src/C.generated.java";
+    let config = "file:///fixture/src/.editorconfig";
+    let src = "class C {\nvoid f() {}\n}\n";
+    rt.apply(&[
+        saved(uri, src),
+        saved(
+            "file:///fixture/.editorconfig",
+            "root=true\n[*]\nindent_size=3\n",
+        ),
+        saved(config, "[*.java]\nindent_size=2\n[*.js]\nindent_size=8\n"),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let format = || {
+        e.run(
+            e.query(
+                "fmt",
+                Some(Document {
+                    uri: uri.into(),
+                    version: 1,
+                }),
+                Action::Format {
+                    selection: None,
+                    style: "default".into(),
+                    newline: "\n".into(),
+                },
+                20,
+            ),
+            &c,
+        )
+    };
+    let first = format();
+    let result = |page: &hyper_lsp_core::editor::Page| {
+        let [Entry::Format { edits, .. }] = &page.items[..] else {
+            panic!("{:?}", page.status)
+        };
+        apply_edits(src, edits).unwrap()
+    };
+    assert_eq!(result(&first), "class C {\n  void f() {}\n}\n");
+    rt.apply(&[saved(config, "[*.java]\nindent_style=tab\n")])
+        .unwrap();
+    assert_eq!(e.revalidate(&first, &c), Err(Status::Stale));
+    assert_eq!(result(&format()), "class C {\n\tvoid f() {}\n}\n");
+    rt.apply(&[saved(config, "[*.js]\nindent_size=1\n")])
+        .unwrap();
+    assert_eq!(result(&format()), "class C {\n   void f() {}\n}\n");
+    rt.apply(&[saved(config, "root=true\n[*.js]\nindent_size=1\n")])
+        .unwrap();
+    assert_eq!(result(&format()), "class C {\n    void f() {}\n}\n");
+    rt.apply(&[saved(config, "[*.java]\nindent_size=0\n")])
+        .unwrap();
+    assert_eq!(format().status, Status::Unsupported);
+    rt.apply(&[saved(config, "[*.generated.java]\nindent_size=2\n")])
+        .unwrap();
+    assert_eq!(result(&format()), "class C {\n  void f() {}\n}\n");
+    rt.apply(&[saved(
+        config,
+        "[*.java]\nindent_style=tab\nindent_size=2\ntab_width=4",
+    )])
+    .unwrap();
+    assert_eq!(format().status, Status::Unsupported);
+    rt.apply(&[saved(config, "[*.*.java]\nindent_size=2")])
+        .unwrap();
+    assert_eq!(format().status, Status::Unsupported);
+}
+
+#[test]
+fn indentation_budget_is_atomic() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(240_000))).unwrap();
+    let java = JavaFacts::install(&rt, 65536).unwrap();
+    let src = format!("class Caller {{\n{}\n}}", "void f() {}\n".repeat(1000));
+    rt.apply(&[
+        saved(USE, &src),
+        saved("file:///fixture/.editorconfig", "[*.java]\nindent_size=256"),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 65536).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let page = e.run(
+        e.query(
+            "fmt",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            Action::Format {
+                selection: None,
+                style: "default".into(),
+                newline: "\n".into(),
+            },
+            20,
+        ),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::BudgetExceeded);
+    assert!(page.items.is_empty());
+}
