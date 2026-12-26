@@ -281,6 +281,11 @@ fn ruoyi_batches() {
     }
     assert_eq!(files.0.len(), 266);
     let files = Arc::new(files);
+    #[cfg(all(windows, feature = "persistent"))]
+    let cache = Disk::new();
+    #[cfg(all(windows, feature = "persistent"))]
+    let rt = cache.open();
+    #[cfg(not(all(windows, feature = "persistent")))]
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(64_000_000))).unwrap();
     let java = JavaFacts::install(&rt, 4_000_000).unwrap();
     let session = rt.session("S").unwrap();
@@ -296,10 +301,27 @@ fn ruoyi_batches() {
             .collect::<Vec<_>>();
         rt.apply(&changes).unwrap();
         drop(changes);
+        #[cfg(all(windows, feature = "persistent"))]
+        {
+            let views = batch
+                .iter()
+                .map(|uri| session.view(java.analysis(), uri).unwrap())
+                .collect::<Vec<_>>();
+            session.facts_batch(&views, &c).unwrap();
+        }
         rt.release_saved(&session, session.revision(), batch, &c)
             .unwrap();
     }
     assert!(session.handle().list().is_empty());
+    #[cfg(all(windows, feature = "persistent"))]
+    let (rt, java, session) = {
+        assert_eq!(java.parses(), 266);
+        drop((session, java, rt));
+        let rt = cache.open();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let session = rt.session("S").unwrap();
+        (rt, java, session)
+    };
     let p = java.provider_with_files(session.clone(), files.clone());
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let api = paths
@@ -374,4 +396,187 @@ fn ruoyi_batches() {
         );
     }
     assert!(session.handle().list().is_empty());
+    #[cfg(all(windows, feature = "persistent"))]
+    {
+        assert_eq!(java.parses(), 0);
+        assert_eq!(rt.cache_stats().unwrap().hits, 1064);
+    }
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+struct Disk(std::path::PathBuf);
+#[cfg(all(windows, feature = "persistent"))]
+impl Disk {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "java-manifest-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    fn open(&self) -> Runtime {
+        Runtime::open_cached(
+            "W",
+            "file:///fixture/",
+            Arc::new(Budget::new(64_000_000)),
+            &self.0,
+            64_000_000,
+        )
+        .unwrap()
+    }
+}
+#[cfg(all(windows, feature = "persistent"))]
+impl Drop for Disk {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn bound_draft_is_private_and_revocable() {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let a = rt.session("A").unwrap();
+    let b = rt.session("B").unwrap();
+    let c = Cancellation::default();
+    let read = |id: &str, version| {
+        let p = java.provider_with_files(
+            if id == "A" { a.clone() } else { b.clone() },
+            Arc::new(Files),
+        );
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        assert!(h.has_manifest());
+        let epoch = || h.revision();
+        let v = Hosted::new(&h, id, &epoch, Some(&p));
+        let q = v.query(
+            "doc",
+            Document {
+                uri: API.into(),
+                version,
+            },
+            None,
+            20,
+        );
+        let page = v.structure(&q, &c);
+        assert_eq!(page.status, Status::Ok);
+        page.items[1].signature.clone().unwrap()
+    };
+    let old = java.provider_with_files(a.clone(), Arc::new(Files));
+    let h = old.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    assert!(matches!(
+        h.file_facts("A", java.analysis(), API, &cancel),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        h.file_facts("B", java.analysis(), API, &c),
+        Err(Error::Denied)
+    ));
+    rt.apply(&[Change::Edit {
+        session: "A".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: "interface Api {void run(String id);}".into(),
+    }])
+    .unwrap();
+    assert!(matches!(
+        h.file_facts("A", java.analysis(), API, &c),
+        Err(Error::Stale)
+    ));
+    assert_eq!(read("A", 2), "run(String)");
+    assert_eq!(read("B", 1), "run(Long)");
+    rt.apply(&[Change::Close {
+        session: "A".into(),
+        uri: API.into(),
+    }])
+    .unwrap();
+    assert_eq!(read("A", 1), "run(Long)");
+    let p = java.provider_with_files(a.clone(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    rt.revoke();
+    assert!(h.file_facts("A", java.analysis(), API, &c).is_err());
+}
+
+#[test]
+fn dense_nonresident_file_does_not_hide_tail() {
+    struct Dense;
+    impl WorkspaceFiles for Dense {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            f("file:///fixture/Dense.java")?;
+            f(IMPL)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            if uri == "file:///fixture/Dense.java" {
+                let mut src = String::from("class Dense {");
+                for i in 0..200 {
+                    src.push_str(&format!("void method{i}() {{}} "));
+                }
+                src.push('}');
+                Ok(src.into())
+            } else {
+                Files.read(uri)
+            }
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(8_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 65536).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), Arc::new(Dense));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let page = collect(
+        &p,
+        &h,
+        &request(&h, "implementation", 0, 20),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::Ok);
+    assert_eq!(page.items[0].uri, IMPL);
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn structure_reuses_released_fact_after_restart() {
+    let disk = Disk::new();
+    let c = Cancellation::default();
+    {
+        let rt = disk.open();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        rt.apply(&[Change::Saved {
+            uri: API.into(),
+            text: Files.read(API).unwrap(),
+        }])
+        .unwrap();
+        s.facts_batch(&[s.view(java.analysis(), API).unwrap()], &c)
+            .unwrap();
+        rt.release_saved(&s, s.revision(), &[API], &c).unwrap();
+        assert_eq!(java.parses(), 1);
+    }
+    let rt = disk.open();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    let p = java.provider_with_files(s.clone(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let q = v.query(
+        "warm",
+        Document {
+            uri: API.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let page = v.structure(&q, &c);
+    assert_eq!(page.items[1].signature.as_deref(), Some("run(Long)"));
+    assert_eq!(java.parses(), 0);
+    assert_eq!(rt.cache_stats().unwrap().hits, 1);
+    assert!(s.handle().list().is_empty());
 }
