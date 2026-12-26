@@ -41,6 +41,8 @@ struct Unit {
     // XML units bypass the shared Java source codec.
     #[serde(skip)]
     xml_selects: Vec<(usize, bool)>,
+    #[serde(skip)]
+    xml_aliases: Option<Box<mybatis::Aliases>>,
     // Site, first cursor byte, exclusive end, argument ordinal.
     arguments: Vec<(usize, usize, usize, usize)>,
     top_level: Vec<(usize, bool)>,
