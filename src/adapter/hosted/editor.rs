@@ -32,13 +32,19 @@ struct Ancestors {
     next: Option<String>,
     hidden: std::collections::HashSet<String>,
 }
+fn same_package(caller: &Unit, owner: &str) -> bool {
+    let base = owner.split('<').next().unwrap();
+    caller.top_level.iter().any(|(idx, _)| {
+        caller.sites[*idx].owner.rsplit_once('.').map(|x| x.0) == base.rsplit_once('.').map(|x| x.0)
+    })
+}
 impl Ancestors {
-    fn observe(&mut self, owner: &str, target: &Unit) {
-        for &(idx, _) in &target.top_level {
+    fn observe(&mut self, owner: &str, target: &Unit, caller: &Unit) {
+        for &(idx, public) in &target.top_level {
             let site = &target.sites[idx];
             if site.kind == "class" && site.owner.as_ref() == owner {
                 self.root_count += 1;
-                if !target.syntax_gap {
+                if !target.syntax_gap && (public || same_package(caller, owner)) {
                     self.next = target.base.get(owner).cloned();
                 }
             }
@@ -168,12 +174,7 @@ impl EditorProvider for JavaProvider {
                         else {
                             return Ok(Unit::default());
                         };
-                        if !public
-                            && !unit.top_level.iter().any(|(i, _)| {
-                                unit.sites[*i].owner.rsplit_once('.').map(|x| x.0)
-                                    == base.rsplit_once('.').map(|x| x.0)
-                            })
-                        {
+                        if !public && !same_package(&unit, base) {
                             return Ok(Unit::default());
                         }
                         let mut declaration = target.sites[index].clone();
@@ -246,11 +247,7 @@ impl EditorProvider for JavaProvider {
                             if found.is_some()
                                 || target.syntax_gap
                                 || ty.kind != "class"
-                                || (!public
-                                    && !unit.top_level.iter().any(|(idx, _)| {
-                                        unit.sites[*idx].owner.rsplit_once('.').map(|x| x.0)
-                                            == base.rsplit_once('.').map(|x| x.0)
-                                    }))
+                                || (!public && !same_package(&unit, base))
                             {
                                 return Ok(());
                             }
@@ -425,7 +422,7 @@ impl EditorProvider for JavaProvider {
                         continue;
                     }
                     let target = members(owner, path, source.version, &mut chain)?;
-                    chain.observe(owner, &target);
+                    chain.observe(owner, &target, &unit);
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
                             && m.kind == "method"
@@ -546,7 +543,7 @@ impl EditorProvider for JavaProvider {
                     if parent.is_none()
                         && matches!(q.action, Action::Hover(_) | Action::SignatureHelp(_))
                     {
-                        ancestors.observe(owner, &target);
+                        ancestors.observe(owner, &target, &unit);
                     }
                     if parent.is_some() {
                         let Some(&(_, public)) = target.top_level.iter().find(|(i, _)| {

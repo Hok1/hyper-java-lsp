@@ -1250,6 +1250,25 @@ fn inherited_receiver_members() {
             ("find(Long)", Some("Long"))
         ]
     );
+    let first = e.run(
+        e.query(
+            "page",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: at(2),
+                trigger: None,
+            },
+            1,
+        ),
+        &c,
+    );
+    let next = first.next.unwrap();
+    let second = e.run(next.clone(), &c);
+    assert!(matches!(&second.items[..],[Entry::Completion{label,..}] if label=="find(Long)"));
+    assert!(second.next.is_none());
     let hover = query(Action::Hover(at(1)));
     assert!(
         matches!(&hover.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==base && signature=="find(Long)"),
@@ -1273,6 +1292,17 @@ fn inherited_receiver_members() {
     assert_eq!(e.revalidate(&hover, &c), Err(Status::Stale));
     assert!(query(Action::Hover(at(1))).items.is_empty());
     assert!(query(Action::Diagnostics(Scope::File)).items.is_empty());
+    assert_eq!(e.run(next, &c).status, Status::Stale);
+    rt.apply(&[saved(API, "package model; class User extends Audit {}")])
+        .unwrap();
+    assert!(
+        query(Action::Completion {
+            position: at(2),
+            trigger: None
+        })
+        .items
+        .is_empty()
+    );
 }
 
 #[test]
