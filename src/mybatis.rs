@@ -1,5 +1,19 @@
 use super::{Site, Unit};
 
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(super) struct Aliases {
+    pub namespace: String,
+    sites: HashMap<usize, String>,
+    queries: HashMap<String, HashSet<String>>,
+}
+impl Aliases {
+    pub fn queries_for(&self, index: usize) -> Option<&HashSet<String>> {
+        self.queries.get(self.sites.get(&index)?)
+    }
+}
+
 pub(super) fn mapper(s: &str) -> Unit {
     let mut unit = Unit::default();
     // Skip only the conventional external mapper declaration. Never enable DTD parsing.
@@ -22,9 +36,25 @@ pub(super) fn mapper(s: &str) -> Unit {
     let Some(ns) = root.attribute("namespace") else {
         return unit;
     };
+    let mut aliases = Aliases {
+        namespace: ns.into(),
+        ..Default::default()
+    };
+    for node in root.children().filter(|n| n.has_tag_name("select")) {
+        if let (Some(id), Some(map)) = (node.attribute("id"), node.attribute("resultMap")) {
+            let (owner, key) = map.rsplit_once('.').unwrap_or((ns, map));
+            if owner == ns {
+                aliases
+                    .queries
+                    .entry(key.to_string())
+                    .or_default()
+                    .insert(id.to_string());
+            }
+        }
+    }
     let mut lines = vec![0];
     lines.extend(s.match_indices('\n').map(|(i, _)| i + 1));
-    let mut link = |kind, owner: &str, name: &str, byte: usize, call: bool| {
+    let mut link = |kind, owner: &str, name: &str, byte: usize, call: bool, map: Option<&str>| {
         if !s.is_char_boundary(byte) || !s[byte..].starts_with(name) {
             return;
         }
@@ -37,6 +67,12 @@ pub(super) fn mapper(s: &str) -> Unit {
         } else {
             kind
         };
+        if let Some(id) = map
+            && !owner.contains('.')
+            && aliases.queries.contains_key(id)
+        {
+            aliases.sites.insert(unit.sites.len(), id.to_owned());
+        }
         unit.sites.push(Site {
             kind,
             name: name.into(),
@@ -57,7 +93,14 @@ pub(super) fn mapper(s: &str) -> Unit {
                 if let Some((expr, _)) = raw[i + 2..].split_once('}') {
                     let name = expr.split([',', '.']).next().unwrap().trim();
                     if !name.is_empty() {
-                        link("field", ty, name, offset + n.range().start + i + 2, true)
+                        link(
+                            "field",
+                            ty,
+                            name,
+                            offset + n.range().start + i + 2,
+                            true,
+                            None,
+                        )
                     }
                 }
             }
@@ -77,12 +120,21 @@ pub(super) fn mapper(s: &str) -> Unit {
                         short,
                         start + value.len() - short.len(),
                         true,
+                        if n.has_tag_name("resultMap") {
+                            n.attribute("id")
+                        } else {
+                            None
+                        },
                     );
                     continue;
                 }
                 (_, "property") => {
                     if let Some(ty) = n.ancestors().find_map(|p| p.attribute("type")) {
-                        link("field", ty, value, start, true)
+                        let map = n
+                            .parent()
+                            .filter(|parent| parent.has_tag_name("resultMap"))
+                            .and_then(|p| p.attribute("id"));
+                        link("field", ty, value, start, true, map)
                     }
                     continue;
                 }
@@ -121,8 +173,11 @@ pub(super) fn mapper(s: &str) -> Unit {
             if !s.is_char_boundary(byte) {
                 continue;
             }
-            link(kind, owner, name, byte, call);
+            link(kind, owner, name, byte, call, None);
         }
+    }
+    if !aliases.sites.is_empty() {
+        unit.xml_aliases = Some(Box::new(aliases));
     }
     unit.compact();
     unit

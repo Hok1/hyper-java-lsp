@@ -533,6 +533,57 @@ impl Provider {
             let mut resolved = hit.owner.as_ref();
             let competing = source.competing_imports.get(&index);
             inferred |= competing.is_some();
+            // A mapper return supplies candidates, never proof of the configured alias.
+            let mut alias_targets = None;
+            if r["operation"] == "definition"
+                && let Some(aliases) = &source.xml_aliases
+                && let Some(queries) = aliases.queries_for(index)
+            {
+                inferred = true;
+                let targets = alias_targets.insert(std::collections::HashSet::new());
+                for (uri, file) in visible() {
+                    if !uri.ends_with(".java")
+                        || !self
+                            .modules
+                            .visible(r["document"]["uri"].as_str().unwrap(), uri)
+                    {
+                        continue;
+                    }
+                    for (i, method) in file.sites.iter().enumerate() {
+                        if cancel() {
+                            return stop("cancelled");
+                        }
+                        if remaining == 0 {
+                            return stop("budgetExceeded");
+                        }
+                        remaining -= 1;
+                        if method.call
+                            || method.kind != "method"
+                            || method.owner.as_ref() != aliases.namespace
+                            || !queries.contains(&method.name)
+                        {
+                            continue;
+                        }
+                        if let Some(ty) = file.type_at(i)
+                            && let Some((base, args)) = crate::java::applied(ty)
+                        {
+                            let target = match (base, args.as_slice()) {
+                                (
+                                    "java.util.List" | "java.util.Collection" | "java.util.Set",
+                                    [arg],
+                                ) => *arg,
+                                (_, []) => base,
+                                _ => continue,
+                            };
+                            if target.rsplit_once('.').is_some_and(|(_, short)| {
+                                short.eq_ignore_ascii_case(hit.owner.as_ref())
+                            }) {
+                                targets.insert(target);
+                            }
+                        }
+                    }
+                }
+            }
             let chain = source.chains.get(&index);
             let builder = hit.call
                 && r["operation"] == "definition"
@@ -727,10 +778,11 @@ impl Provider {
                     let matches = match r["operation"].as_str() {
                         Some("implementation") => descendants.contains(x.owner.as_ref()),
                         _ => {
-                            x.owner.as_ref() == resolved
-                                || competing.is_some_and(|owners| {
-                                    owners.iter().any(|v| v == x.owner.as_ref())
-                                })
+                            alias_targets.as_ref().map_or_else(
+                                || x.owner.as_ref() == resolved,
+                                |targets| targets.contains(x.owner.as_ref()),
+                            ) || competing
+                                .is_some_and(|owners| owners.iter().any(|v| v == x.owner.as_ref()))
                         }
                     };
                     let conditional = if nested_select && !x.call {

@@ -492,3 +492,21 @@ fn mapper_result_alias_requires_return_evidence() {
         assert_eq!(query(&docs, "Mapper.xml", "userName")["items"], json!([]));
     }
 }
+
+#[test]
+#[ignore = "requires authorized RuoYi snapshot"]
+fn ruoyi_mapper_result_alias() {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let docs = json!({"User.xml":read("ruoyi-system/src/main/resources/mapper/system/SysUserMapper.xml"),
+        "SysUserMapper.java":read("ruoyi-system/src/main/java/com/ruoyi/system/mapper/SysUserMapper.java"),
+        "SysUser.java":read("ruoyi-common/src/main/java/com/ruoyi/common/core/domain/entity/SysUser.java")});
+    for (needle, line) in [("SysUser\" id=", 22), ("userName\"", 36)] {
+        let result = query(&docs, "User.xml", needle);
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["uri"], "file:///src/SysUser.java");
+        assert_eq!(result["items"][0]["range"]["start"]["line"], line);
+    }
+}
