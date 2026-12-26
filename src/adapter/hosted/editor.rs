@@ -28,20 +28,10 @@ fn signature(s: &Site) -> String {
 #[derive(Default)]
 struct Ancestors {
     root_count: usize,
+    competing_interfaces: bool,
     unresolved: std::collections::BTreeSet<String>,
     next: Option<(&'static str, String)>,
     hidden: std::collections::HashSet<String>,
-}
-// Preserve the existing class chain when a superclass is declared.
-// Competing interfaces need most-specific resolution, never pick the first.
-fn parent_edge(target: &Unit, owner: &str) -> Option<(&'static str, String)> {
-    if let Some(base) = target.base.get(owner) {
-        return Some(("class", base.clone()));
-    }
-    let [only] = target.parents.get(owner)?.as_slice() else {
-        return None;
-    };
-    Some(("interface", only.clone()))
 }
 fn same_package(caller: &Unit, owner: &str) -> bool {
     let base = owner.split('<').next().unwrap();
@@ -50,13 +40,29 @@ fn same_package(caller: &Unit, owner: &str) -> bool {
     })
 }
 impl Ancestors {
+    // Preserve the existing class chain when a superclass is declared.
+    // Competing interfaces need most-specific resolution, never pick the first.
+    fn parent_edge(&mut self, target: &Unit, owner: &str) -> Option<(&'static str, String)> {
+        if let Some(base) = target.base.get(owner) {
+            self.competing_interfaces |= target.parents.contains_key(owner);
+            return Some(("class", base.clone()));
+        }
+        if self.competing_interfaces {
+            return None;
+        }
+        let [only] = target.parents.get(owner)?.as_slice() else {
+            return None;
+        };
+        Some(("interface", only.clone()))
+    }
+
     fn observe(&mut self, owner: &str, target: &Unit, caller: &Unit) {
         for &(idx, public) in &target.top_level {
             let site = &target.sites[idx];
             if matches!(site.kind, "class" | "interface") && site.owner.as_ref() == owner {
                 self.root_count += 1;
                 if !target.syntax_gap && (public || same_package(caller, owner)) {
-                    self.next = parent_edge(target, owner);
+                    self.next = self.parent_edge(target, owner);
                 }
             }
         }
@@ -190,7 +196,7 @@ impl EditorProvider for JavaProvider {
                         }
                         let mut declaration = target.sites[index].clone();
                         declaration.owner = owner.into();
-                        let edge = parent_edge(&target, base);
+                        let edge = chain.parent_edge(&target, base);
                         drop(target);
                         let doc = hyper_lsp_core::Document {
                             uri: path.into(),
@@ -266,7 +272,7 @@ impl EditorProvider for JavaProvider {
                                 uri: path.clone(),
                                 version: source.version,
                             });
-                            chain.next = parent_edge(&target, base);
+                            chain.next = chain.parent_edge(&target, base);
                         }
                     }
                     let Some(doc) = found else { break };
@@ -279,7 +285,7 @@ impl EditorProvider for JavaProvider {
                     else {
                         break;
                     };
-                    chain.next = parent_edge(&projected, &owner);
+                    chain.next = chain.parent_edge(&projected, &owner);
                     drop(file);
                     for (i, method) in projected.sites.iter().enumerate() {
                         if c.cancelled() {
