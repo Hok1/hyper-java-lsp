@@ -40,7 +40,7 @@ struct ChainStep {
 struct Unit {
     // XML units bypass the shared Java source codec.
     #[serde(skip)]
-    xml_selects: Vec<usize>,
+    xml_selects: Vec<(usize, bool)>,
     // Site, first cursor byte, exclusive end, argument ordinal.
     arguments: Vec<(usize, usize, usize, usize)>,
     top_level: Vec<(usize, bool)>,

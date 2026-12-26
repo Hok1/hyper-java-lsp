@@ -644,10 +644,17 @@ impl Provider {
                                 })
                         }
                     };
-                    if nested_select && !x.call && f.xml_selects.binary_search(&site_index).is_err()
-                    {
-                        continue;
-                    }
+                    let conditional = if nested_select && !x.call {
+                        let Ok(id) = f
+                            .xml_selects
+                            .binary_search_by_key(&site_index, |(idx, _)| *idx)
+                        else {
+                            continue;
+                        };
+                        f.xml_selects[id].1
+                    } else {
+                        false
+                    };
                     let eligible = if r["operation"] == "references" {
                         x.call || r["includeDeclaration"] == true
                     } else {
@@ -738,7 +745,7 @@ impl Provider {
                                     x.args == hit.args
                                 })
                     {
-                        inferred |= x.args.iter().chain(&hit.args).any(|a| a == "?");
+                        inferred |= conditional || x.args.iter().chain(&hit.args).any(|a| a == "?");
                         if r["operation"] == "hover" {
                             emit(&|| {
                                 let text = format!("{}.{}({})", x.owner, x.name, x.args.join(", "));

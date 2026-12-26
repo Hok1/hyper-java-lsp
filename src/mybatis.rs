@@ -30,8 +30,9 @@ pub(super) fn mapper(s: &str) -> Unit {
         }
         let line = lines.partition_point(|&i| i <= byte) - 1;
         let col = s[lines[line]..byte].encode_utf16().count();
-        let kind = if kind == "select" {
-            unit.xml_selects.push(unit.sites.len());
+        let kind = if matches!(kind, "select" | "vendor_select") {
+            unit.xml_selects
+                .push((unit.sites.len(), kind == "vendor_select"));
             "statement"
         } else {
             kind
@@ -93,7 +94,14 @@ pub(super) fn mapper(s: &str) -> Unit {
                 {
                     ("statement", true)
                 }
-                ("select", "id") if n.parent() == Some(root) => ("select", false),
+                ("select", "id") if n.parent() == Some(root) => (
+                    if n.has_attribute("databaseId") {
+                        "vendor_select"
+                    } else {
+                        "select"
+                    },
+                    false,
+                ),
                 ("update" | "delete" | "insert", "id") if n.parent() == Some(root) => {
                     ("statement", false)
                 }

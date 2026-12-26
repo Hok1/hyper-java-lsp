@@ -424,6 +424,12 @@ fn nested_select_definition() {
     check(&docs, "Dao.xml", "owner\"/>", "Other.xml", 0);
     assert_eq!(query(&docs, "Dao.xml", "missing\"/>")["items"], json!([]));
     check(&docs, "Dao.xml", "children\">select", "Dao.java", 0);
+    let mut vendor = docs.clone();
+    vendor["Other.xml"] =
+        json!(r#"<mapper namespace="p.Other"><select id="owner" databaseId="oracle"/></mapper>"#);
+    let page = query(&vendor, "Dao.xml", "owner\"/>");
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["items"][0]["confidence"], "inferred");
 }
 
 #[test]
