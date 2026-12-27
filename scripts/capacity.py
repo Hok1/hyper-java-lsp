@@ -1,8 +1,8 @@
 import sys,subprocess,struct,zlib,json,time,sqlite3,re,pathlib
 def start():
     db=sqlite3.connect(':memory:')
-    db.execute("pragma page_size=4096")
-    db.execute("pragma max_page_count=8138")
+    db.execute("pragma page_size=8192")
+    db.execute("pragma max_page_count=4069")
     db.execute("create table shared_facts_v1(uri TEXT NOT NULL,provider TEXT NOT NULL,version INTEGER NOT NULL,config TEXT NOT NULL,source BLOB NOT NULL,payload BLOB NOT NULL,checksum BLOB NOT NULL,PRIMARY KEY(uri,provider)) WITHOUT ROWID")
     return db
 keys='kind name owner line col end call args symbol_id parent_id range selection signature parameter_types return_type start character doc uri version pkg imports rows parents bounds vars eligible unreliable gap arguments top_level self_calls inheritable syntax_gap competing_imports uses builders nested base chains types qualified_generic_sites wildcard_scopes beans injections accessors routes sites method class field interface boolean void int long String java.lang.String java.lang.Object java.lang.Long'.split()
@@ -130,4 +130,4 @@ assert proc.wait()==0 and rows==11992
 print('TOTAL',rows,total,mx,sqlite3.sqlite_version)
 for k in variants:
     assert counts[k]==db[k].execute('select count(*) from shared_facts_v1').fetchone()[0]
-    print('CODEC',k,'bytes',sizes[k],'roundtrip',rows,'decode_ns',ns[k],'written',counts[k],'db_bytes',4096*db[k].execute('pragma page_count').fetchone()[0])
+    print('CODEC',k,'bytes',sizes[k],'roundtrip',rows,'decode_ns',ns[k],'written',counts[k],'db_bytes',8192*db[k].execute('pragma page_count').fetchone()[0])
