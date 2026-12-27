@@ -871,7 +871,8 @@ impl EditorProvider for JavaProvider {
                                 }
                             }
                         }
-                        let Some((arg, arg_span)) = argument(&snap.text, &unit, call, ordinal)
+                        let Some((arg, arg_span, offset)) =
+                            argument(&snap.text, &unit, call, ordinal)
                         else {
                             continue;
                         };
@@ -891,9 +892,8 @@ impl EditorProvider for JavaProvider {
                             .filter(|_| {
                                 let scopes = shadows.get_or_init(|| java_bindings(&snap.text, c));
                                 scopes.as_ref().is_some_and(|scopes| {
-                                    scopes.is_empty()
-                                        || byte_offset(&snap.text, arg_span.start)
-                                            .is_ok_and(|at| !scopes.iter().any(|s| s.contains(&at)))
+                                    let i = scopes.partition_point(|scope| scope.start <= offset);
+                                    i == 0 || scopes[i - 1].end <= offset
                                 })
                             });
                         if let Action::CodeActions {
@@ -955,7 +955,7 @@ fn argument<'a>(
     unit: &Unit,
     call: &Site,
     ordinal: usize,
-) -> Option<(&'a str, Range)> {
+) -> Option<(&'a str, Range, usize)> {
     let site = unit.sites.iter().position(|s| std::ptr::eq(s, call))?;
     let index = unit
         .arguments
@@ -971,6 +971,7 @@ fn argument<'a>(
             start: hyper_lsp_core::position(text, offset).ok()?,
             end: hyper_lsp_core::position(text, offset + arg.len()).ok()?,
         },
+        offset,
     ))
 }
 // A variable named java changes the meaning of java.lang.String in an
@@ -1013,16 +1014,33 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
             scopes.push(crate::field(lambda, "body")?.byte_range());
             continue;
         }
-        if crate::field(decl, "name") != Some(id)
-            || !matches!(
-                decl.kind(),
-                "formal_parameter"
-                    | "catch_formal_parameter"
-                    | "variable_declarator"
-                    | "enhanced_for_statement"
-                    | "resource"
-                    | "enum_constant"
-            )
+        // An explicit import named java may also displace the package.
+        if decl.kind() == "scoped_identifier"
+            && decl
+                .parent()
+                .is_some_and(|node| node.kind() == "import_declaration")
+            && crate::field(decl, "name") == Some(id)
+        {
+            scopes.push(tree.root_node().byte_range());
+            break;
+        }
+        // Pattern flow can extend after an early return. Conservatively
+        // withhold fixes through the enclosing block from the binding.
+        let pattern = matches!(
+            decl.kind(),
+            "instanceof_expression" | "type_pattern" | "record_pattern_component"
+        );
+        if !pattern
+            && (crate::field(decl, "name") != Some(id)
+                || !matches!(
+                    decl.kind(),
+                    "formal_parameter"
+                        | "catch_formal_parameter"
+                        | "variable_declarator"
+                        | "enhanced_for_statement"
+                        | "resource"
+                        | "enum_constant"
+                ))
         {
             continue;
         }
@@ -1050,10 +1068,20 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
             scope = scope.parent()?;
         }
         let mut range = scope.byte_range();
-        if local {
+        if local || pattern || decl.kind() == "resource" {
             range.start = at;
         }
+        if decl.kind() == "resource" {
+            range.end = crate::field(scope, "body")?.end_byte();
+        }
         scopes.push(range);
+    }
+    scopes.sort_unstable_by_key(|scope| scope.start);
+    // Prefix maxima make a single binary search sufficient even for nested scopes.
+    let mut end = 0;
+    for scope in &mut scopes {
+        end = end.max(scope.end);
+        scope.end = end;
     }
     Some(scopes)
 }
