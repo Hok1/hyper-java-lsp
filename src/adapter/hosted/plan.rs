@@ -114,6 +114,8 @@ fn record(pool: &mut Pool, unit: Unit, sizes: &mut [usize; 7]) -> Row {
     }
     row.names.sort_unstable();
     row.names.dedup();
+    row.names.shrink_to_fit();
+    row.decls.shrink_to_fit();
     let mut prev = 0;
     for &(key, _) in &row.names {
         sizes[2] += size(key - prev) + 1;
@@ -204,6 +206,8 @@ fn scale() {
     let (paths, manifest) = inventory(&h, "S", revision, &c).unwrap();
     assert!(manifest);
     assert_eq!(paths.len(), files.paths.len());
+    let mut model = maven::Modules::default();
+    let mut nonempty = std::collections::HashSet::new();
     for u in paths {
         let unit = if u.ends_with(".java") {
             let t = Instant::now();
@@ -213,6 +217,7 @@ fn scale() {
         } else {
             let snap = h.read("S", &u).unwrap();
             if u.ends_with("/pom.xml") {
+                model.add(&u, &snap.text);
                 Unit::default()
             } else if u.ends_with(".xml") {
                 mapper(&snap.text)
@@ -220,8 +225,15 @@ fn scale() {
                 config::parse(&u, &snap.text)
             }
         };
+        if !u.ends_with(".java") && (!unit.sites.is_empty() || unit.syntax_gap) {
+            nonempty.insert(u.clone());
+        }
         rows.insert(u, record(&mut pool, unit, &mut sizes));
     }
+    model.resolve();
+    println!("XML nonempty={}", nonempty.len());
+    drop(pool.map);
+    pool.v.shrink_to_fit();
     let strings: usize = pool.v.iter().map(|x| size(x.len() as u32) + x.len()).sum();
     let dirs: usize = rows
         .values()
@@ -273,14 +285,14 @@ fn scale() {
             &*tail,
         ]
     };
-    let lower: Vec<_> = pool.v.iter().map(|x| x.to_lowercase()).collect();
+
     for needle in queries {
         q.query = Some(needle.into());
         let key = needle.to_lowercase();
         let total = rows
             .values()
             .flat_map(|r| r.decls.iter())
-            .filter(|d| lower[d.0 as usize].contains(&key))
+            .filter(|d| pool.v[d.0 as usize].to_lowercase().contains(&key))
             .count();
         match needle {
             "FSNamesystem" => assert_eq!(total, 28),
@@ -304,7 +316,11 @@ fn scale() {
                 let outer = Delivery::begin(&h, &q, &c);
                 let inner = Delivery::begin(&h, &q, &c);
                 let mut page = SymbolPage::new(&q, 1).unwrap();
-                let ids: Vec<bool> = lower.iter().map(|x| x.contains(&key)).collect();
+                let ids: Vec<bool> = pool
+                    .v
+                    .iter()
+                    .map(|x| x.to_lowercase().contains(&key))
+                    .collect();
                 let mut count = 0;
                 h.visit_files("S", revision, &c, &mut |uri| {
                     let row = &rows[uri];
@@ -365,28 +381,36 @@ fn scale() {
             );
         }
     }
-    drop(lower);
+
     for (op, src, pos, total, anchor, at) in [
         ("definition", &caller, caller_pos, 1, &api, api_pos),
         ("implementation", &api, api_pos, 3, &imp, imp_pos),
         ("references", &api, api_pos, 455, &caller, caller_pos),
     ] {
         let mut req = request(op, src, pos);
-        let input = h.file_facts("S", j.analysis(), src, &c).unwrap();
-        let (key, ty) = super::method_filter(&req, &decode(input.as_slice())).unwrap();
-        let name_id = pool.map[key.as_str()];
-        let owner = ty.as_ref();
-        let owner_id = pool.map[owner];
         let mut times = vec![];
         let mut count = 0;
-        for pass in 0.. {
+        for pass in -2i32.. {
             let t = Instant::now();
             let n = files.reads.load(Relaxed);
             let before = j.parses();
             let outer = Delivery::begin(&h, &req, &c);
             let inner = Delivery::begin(&h, &req, &c);
             let mut candidates = BTreeMap::new();
-            let mut modules = maven::Modules::default();
+            let mut modules = std::mem::take(&mut model);
+            let input = h.read_with_facts("S", j.analysis(), src, &c).unwrap();
+            let mut source = Some(decode(input.facts.as_slice()));
+            let (key, ty) = super::method_filter(&req, source.as_ref().unwrap()).unwrap();
+            let owner = ty.as_ref();
+            let name_id = pool
+                .v
+                .iter()
+                .position(|s| s.as_ref() == key.as_str())
+                .unwrap() as u32;
+            let owner_id = pool.v.iter().position(|s| s.as_ref() == owner).unwrap() as u32;
+            let mut pom_ns = 0;
+            let mut xml_ns = 0;
+            let mut rebuild = maven::Modules::default();
             let mut selected = 0;
             let mut bytes = 0;
             h.visit_files("S", revision, &c, &mut |uri| {
@@ -401,10 +425,15 @@ fn scale() {
                             _ => unreachable!(),
                         });
                     if required {
-                        let pair = h.read_with_facts("S", j.analysis(), uri, &c)?;
                         selected += 1;
-                        bytes += pair.facts.as_slice().len();
-                        let unit = decode(pair.facts.as_slice());
+                        let unit = if uri == src {
+                            bytes += input.facts.as_slice().len();
+                            source.take().unwrap()
+                        } else {
+                            let pair = h.read_with_facts("S", j.analysis(), uri, &c)?;
+                            bytes += pair.facts.as_slice().len();
+                            decode(pair.facts.as_slice())
+                        };
                         if uri == src {
                             let (key, ty) = super::method_filter(&req, &unit).unwrap();
                             assert_eq!(key, method);
@@ -430,10 +459,15 @@ fn scale() {
                         );
                     }
                 } else {
-                    let snap = h.read("S", uri)?;
+                    let clock = Instant::now();
                     if uri.ends_with("/pom.xml") {
-                        modules.add(uri, &snap.text);
-                    } else {
+                        if pass == -2 {
+                            let snap = h.read("S", uri)?;
+                            rebuild.add(uri, &snap.text);
+                        }
+                        pom_ns += clock.elapsed().as_nanos();
+                    } else if pass < 0 || nonempty.contains(uri) {
+                        let snap = h.read("S", uri)?;
                         candidates.insert(
                             uri.to_owned(),
                             if uri.ends_with(".xml") {
@@ -442,12 +476,21 @@ fn scale() {
                                 config::parse(uri, &snap.text)
                             },
                         );
+                        xml_ns += clock.elapsed().as_nanos();
                     }
                 }
                 Ok(())
             })
             .unwrap();
-            modules.resolve();
+            if pass == -2 {
+                let clock = Instant::now();
+                rebuild.resolve();
+                pom_ns += clock.elapsed().as_nanos();
+                modules = rebuild;
+            }
+            if pass <= 0 {
+                println!("EXTRA {op} pass={pass} pom_ns={pom_ns} xml_ns={xml_ns}");
+            }
             let build = t.elapsed().as_micros();
             let p = Provider {
                 files: candidates,
@@ -464,11 +507,12 @@ fn scale() {
                 None,
                 true,
             );
+            model = p.modules;
             let page: Page = serde_json::from_value(result).unwrap();
             let resolve = t.elapsed().as_micros() - build;
             let page = outer.finish(inner.finish(page));
             let us = t.elapsed().as_micros();
-            if pass == 0 || pass == 1 || pass == 20 {
+            if pass <= 1 || pass == 20 {
                 println!(
                     "METHOD {op} pass={pass} selected={selected} facts={bytes} build_us={build} resolve_us={resolve} us={us} n={} status={:?} complete={} reads={} parses={} peak={}",
                     page.items.len(),
