@@ -180,45 +180,53 @@ impl EditorProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let unit = shared.unit(h, &q.session_id, uri, c).map_err(status)?;
-            let members =
-                |owner: &str, path: &str, version: i64, chain: &mut Ancestors| -> Outcome<Unit> {
-                    if let Some((base, _)) = owner.split_once('<') {
-                        let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
-                        let Some(&(index, public)) = target
-                            .top_level
-                            .iter()
-                            .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
-                        else {
-                            return Ok(Unit::default());
-                        };
-                        if !public && !same_package(&unit, base) {
-                            return Ok(Unit::default());
-                        }
-                        let mut declaration = target.sites[index].clone();
-                        declaration.owner = owner.into();
-                        let edge = chain.parent_edge(&target, base);
-                        drop(target);
-                        let doc = hyper_lsp_core::Document {
-                            uri: path.into(),
-                            version,
-                        };
-                        let file = shared
-                            .declarations(h, &q.session_id, doc, c)
-                            .map_err(status)?;
-                        let Some(mut specialized) =
-                            file.specialized(owner, edge.as_ref(), &mut chain.unresolved)
-                        else {
-                            return Ok(Unit::default());
-                        };
-                        specialized
-                            .top_level
-                            .push((specialized.sites.len(), public));
-                        specialized.sites.push(declaration);
-                        Ok(specialized)
-                    } else {
-                        shared.unit(h, &q.session_id, path, c).map_err(status)
+            let members = |owner: &str,
+                           path: &str,
+                           version: i64,
+                           chain: &mut Ancestors,
+                           via_chain: bool|
+             -> Outcome<Unit> {
+                if let Some(base) = owner
+                    .split_once('<')
+                    .map(|(base, _)| base)
+                    .or(via_chain.then_some(owner))
+                {
+                    let target = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                    let Some(&(index, public)) = target
+                        .top_level
+                        .iter()
+                        .find(|(i, _)| target.sites[*i].owner.as_ref() == base)
+                    else {
+                        return Ok(Unit::default());
+                    };
+                    if !public && !same_package(&unit, base) {
+                        return Ok(Unit::default());
                     }
-                };
+                    let mut declaration = target.sites[index].clone();
+                    declaration.owner = owner.into();
+                    let edge = chain.parent_edge(&target, base);
+                    drop(target);
+                    let doc = hyper_lsp_core::Document {
+                        uri: path.into(),
+                        version,
+                    };
+                    let file = shared
+                        .declarations(h, &q.session_id, doc, c)
+                        .map_err(status)?;
+                    let Some(mut specialized) =
+                        file.specialized(owner, edge.as_ref(), &mut chain.unresolved)
+                    else {
+                        return Ok(Unit::default());
+                    };
+                    specialized
+                        .top_level
+                        .push((specialized.sites.len(), public));
+                    specialized.sites.push(declaration);
+                    Ok(specialized)
+                } else {
+                    shared.unit(h, &q.session_id, path, c).map_err(status)
+                }
+            };
             // Follow only unambiguous parent edges. Decode one parent at a time,
             // and stream matches into the caller's existing page or overload list.
             let inherited = |mut chain: Ancestors,
@@ -312,11 +320,13 @@ impl EditorProvider for JavaProvider {
             };
             // Chain sites retain the initial receiver. A method of that
             // receiver is not evidence about the return value of a call.
-            let receiver = |source: &Unit, index: usize| -> Outcome<Option<Arc<str>>> {
+            let mut via_chain = false;
+            let mut receiver = |source: &Unit, index: usize| -> Outcome<Option<Arc<str>>> {
                 let mut owner = source.sites[index].owner.clone();
                 let Some(steps) = source.chains.get(&index) else {
                     return Ok(Some(owner));
                 };
+                via_chain = true;
                 for step in steps.iter().rev() {
                     // Arity alone cannot select a parameterized overload.
                     if step.arity != 0 {
@@ -346,17 +356,22 @@ impl EditorProvider for JavaProvider {
                             {
                                 return Ok(None);
                             }
-                            found = Some(hyper_lsp_core::Document {
-                                uri: path.clone(),
-                                version: snap.version,
-                            });
+                            found = Some((
+                                hyper_lsp_core::Document {
+                                    uri: path.clone(),
+                                    version: snap.version,
+                                },
+                                snap.text.clone(),
+                            ));
                         }
                     }
-                    let Some(doc) = found else { return Ok(None) };
+                    let Some((doc, text)) = found else {
+                        return Ok(None);
+                    };
                     let file = shared
                         .declarations(h, &q.session_id, doc, c)
                         .map_err(status)?;
-                    let Some(ty) = file.chained_return(&owner, &step.name) else {
+                    let Some(ty) = file.chained_return(&owner, &step.name, &text) else {
                         return Ok(None);
                     };
                     owner = ty.into();
@@ -491,7 +506,7 @@ impl EditorProvider for JavaProvider {
                     if !source.text.contains(receiver_name(owner)) {
                         continue;
                     }
-                    let target = members(owner, path, source.version, &mut chain)?;
+                    let target = members(owner, path, source.version, &mut chain, via_chain)?;
                     chain.observe(owner, &target, &unit);
                     for (i, m) in target.sites.iter().enumerate().filter(|(_, m)| {
                         !m.call
@@ -575,7 +590,7 @@ impl EditorProvider for JavaProvider {
                 && let Some(&index) = unit
                     .chains
                     .keys()
-                    .find(|&&i| std::ptr::eq(&unit.sites[i], *call))
+                    .find(|&&i| unit.sites.get(i).is_some_and(|s| std::ptr::eq(s, *call)))
             {
                 let Some(owner) = receiver(&unit, index)? else {
                     return Ok(out);
@@ -633,6 +648,7 @@ impl EditorProvider for JavaProvider {
                         path,
                         source.version,
                         &mut ancestors,
+                        via_chain,
                     )?
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?

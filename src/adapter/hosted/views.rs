@@ -556,7 +556,7 @@ impl File {
         )
     }
 
-    pub(super) fn chained_return(&self, owner: &str, name: &str) -> Option<String> {
+    pub(super) fn chained_return(&self, owner: &str, name: &str, text: &str) -> Option<String> {
         let mut unresolved = BTreeSet::new();
         let projected = self.specialized(owner, None, &mut unresolved)?;
         if unresolved.contains(name) {
@@ -567,8 +567,29 @@ impl File {
             .iter()
             .enumerate()
             .filter(|(_, m)| m.name == name && m.args.is_empty());
-        let (i, _) = matching.next()?;
+        let (i, method) = matching.next()?;
         if matching.next().is_some() {
+            return None;
+        }
+        // Java permits array dimensions *after* the parameter list. The
+        // cached return type is the leading type only. Require a proven
+        // end of parameters before using it as the next receiver.
+        let offset = hyper_lsp_core::byte_offset(
+            text,
+            Position {
+                line: method.line,
+                character: method.end,
+            },
+        )
+        .ok()?;
+        let tail = text
+            .get(offset..)?
+            .trim_start()
+            .strip_prefix('(')?
+            .trim_start()
+            .strip_prefix(')')?
+            .trim_start();
+        if !tail.starts_with(['{', ';']) && !tail.starts_with("throws") {
             return None;
         }
         projected
