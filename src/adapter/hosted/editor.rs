@@ -831,10 +831,10 @@ impl EditorProvider for JavaProvider {
                                 }
                                 let Some(typed) = explicit
                                     .get_or_init(|| {
-                                        snap.text
-                                            .contains("java.lang.")
-                                            .then(|| crate::java::explicit_types(&snap.text))
-                                            .flatten()
+                                        (snap.text.contains("java.lang.")
+                                            || snap.text.contains('"'))
+                                        .then(|| crate::java::explicit_types(&snap.text))
+                                        .flatten()
                                     })
                                     .as_ref()
                                     .and_then(|u| {

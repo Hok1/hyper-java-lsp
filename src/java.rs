@@ -827,6 +827,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                                             "long"
                                         }
                                         "decimal_integer_literal" => "int",
+                                        "string_literal" if explicit => "java.lang.String",
                                         "string_literal" => "String",
                                         _ => return qualify(lookup(v).unwrap_or("?")),
                                     }
