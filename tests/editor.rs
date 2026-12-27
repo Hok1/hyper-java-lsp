@@ -2544,4 +2544,16 @@ fn inherited_java_binding_blocks_only_unsafe_conversions() {
         "{:?}",
         report.items
     );
+
+    rt.apply(&[saved(
+        USE,
+        "import java.util.*; class Caller { Api api; void f(Long id){api.run(id);} }",
+    )])
+    .unwrap();
+    let report = query(Action::Diagnostics(Scope::File));
+    assert!(
+        matches!(&report.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.len()==1),
+        "{:?}",
+        report.items
+    );
 }
