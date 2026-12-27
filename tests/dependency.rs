@@ -72,3 +72,47 @@ fn dependency_page_rechecks_content_and_authority() {
     assert_ne!(first["items"][0]["range"], second["items"][0]["range"]);
     assert!(second["nextCursor"].is_null());
 }
+
+#[test]
+fn external_type_and_method_hover_are_grant_scoped() {
+    let src = "import lib.Api; class C { Api service; void go(){ service.run(); } }";
+    let p = create_provider("W", 1, "file:///w/", &json!({"C.java":src})).unwrap();
+    let uri = "jar:file:///synthetic/lib.jar!/lib/Api.java";
+    let host = || MemoryHost::new("file:///w/", 65536, 1, BTreeMap::new());
+    let grant = |pkg: &str| {
+        host().with_dependencies(BTreeMap::from([(
+            uri.into(),
+            format!("package {pkg}; public interface Api {{ void run(); }}").into(),
+        )]))
+    };
+    let c = Cancellation::default();
+    for (operation, needle) in [("typeDefinition", "service;"), ("hover", "run()")] {
+        let at = src.find(needle).unwrap();
+        let q = json!({"contract":"H1","operation":operation,"workspaceId":"W","revision":1,"sessionId":"S","requestId":"d","document":{"uri":"file:///w/C.java","version":1},"position":{"line":0,"character":at}});
+        let page = p
+            .query_with_dependency(&q, &grant("lib"), uri, &c, 4096)
+            .unwrap();
+        assert_eq!(page["status"], "partial");
+        assert_eq!(page["complete"], false);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+        let hit = &page["items"][0];
+        assert_eq!(hit["confidence"], "inferred");
+        if operation == "hover" {
+            assert_eq!(hit["text"], "lib.Api.run()");
+            assert_eq!(hit["range"]["start"]["character"], at);
+        } else {
+            assert_eq!(hit["uri"], uri);
+            assert_eq!(hit["range"]["start"]["character"], 30);
+        }
+        let other = p
+            .query_with_dependency(&q, &grant("other"), uri, &c, 4096)
+            .unwrap();
+        assert_eq!(other["items"], json!([]));
+        assert_eq!(other["complete"], false);
+        assert!(matches!(
+            p.query_with_dependency(&q, &host(), uri, &c, 4096),
+            Err(Error::Denied)
+        ));
+        assert_eq!(p.query(&q)["items"], json!([]));
+    }
+}

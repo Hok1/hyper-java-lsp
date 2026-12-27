@@ -109,6 +109,17 @@ impl Route {
     }
 }
 
+// One source entry can supplement a missing target, never establish
+// project-wide coverage or displace an existing local candidate.
+fn needs_entry(request: &Value, local: &Value) -> bool {
+    matches!(
+        request["operation"].as_str(),
+        Some("definition" | "typeDefinition" | "hover")
+    ) && local["status"] == "partial"
+        && local["items"].as_array().is_some_and(Vec::is_empty)
+        && request["cursor"].is_null()
+}
+
 // The tag detects accidental page reuse. Authority comes from the host
 // supplying an authorized entry again on every request, never the cursor.
 fn entry_tag(uri: &str, text: &str) -> String {
@@ -241,11 +252,7 @@ impl Provider {
         }
         let local = self.search(&request, &|| cancel.cancelled(), usize::MAX, None, false);
         guard()?;
-        if r["operation"] != "definition"
-            || local["status"] != "partial"
-            || local["items"] != json!([])
-            || !request["cursor"].is_null()
-        {
+        if !needs_entry(&request, &local) {
             return if continuation.is_some() {
                 Err(Error::Stale)
             } else {
@@ -286,7 +293,7 @@ impl Provider {
         mark_entry_page(&mut result, "dep:", &tag);
         Ok(result)
     }
-    /// Search one host-authorized source entry for this definition request only.
+    /// Search one host-authorized source entry for a definition, type definition or hover.
     /// The host supplies the bytes and the trusted URI. No filesystem lookup occurs.
     #[cfg(feature = "sources-jar")]
     pub fn query_with_source(
@@ -303,11 +310,7 @@ impl Provider {
             request["cursor"] = Value::Null;
         }
         let local = self.query(&request);
-        if r["operation"] != "definition"
-            || local["status"] != "partial"
-            || local["items"] != json!([])
-            || !request["cursor"].is_null()
-        {
+        if !needs_entry(&request, &local) {
             return if continuation.is_some() {
                 Err("stale".into())
             } else {
