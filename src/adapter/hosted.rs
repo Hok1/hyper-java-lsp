@@ -410,6 +410,7 @@ struct MethodScan {
     owner: Arc<str>,
     zero_arg: bool,
     bytes: u64,
+    row_bytes: usize,
 }
 impl MethodScan {
     fn may_contribute(&self, text: &str, op: Operation) -> bool {
@@ -441,6 +442,7 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
         name: hit.name.clone(),
         owner: hit.owner.clone(),
         zero_arg: hit.args.is_empty(),
+        row_bytes: 0,
         bytes: 0,
     })
 }

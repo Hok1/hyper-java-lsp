@@ -198,7 +198,7 @@ impl Shared {
         (h, id): (&Handle, &str),
         extract: impl FnOnce(&tree_sitter::Tree, &str) -> Result<T>,
     ) -> Result<T> {
-        self.read_with(uri, c, part, (h, id), extract, |bytes| {
+        self.read_with(uri, c, part, (h, id), extract, |bytes, _| {
             serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
         })
     }
@@ -209,7 +209,7 @@ impl Shared {
         part: Section,
         (h, id): (&Handle, &str),
         extract: impl FnOnce(&tree_sitter::Tree, &str) -> Result<T>,
-        decode: impl FnOnce(&[u8]) -> Result<T>,
+        decode: impl FnOnce(&[u8], usize) -> Result<T>,
     ) -> Result<T> {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
@@ -272,7 +272,7 @@ impl Shared {
         };
         #[cfg(test)]
         let _timer = crate::route_probe::start("decode");
-        decode(section)
+        decode(section, bytes.len())
     }
     pub(super) fn structure_page(
         &self,
@@ -290,7 +290,7 @@ impl Shared {
                 Ok(views::from_tree(scope.document.clone(), text, c, tree)
                     .and_then(|file| file.structure_page(q)))
             },
-            |bytes| Ok(views::decode_page(bytes, q, c)),
+            |bytes, _| Ok(views::decode_page(bytes, q, c)),
         )
         .map_err(super::status)?
     }
@@ -339,22 +339,23 @@ impl Shared {
     ) -> Result<Unit> {
         if method.bytes <= self.store_limit || self.working_bytes < 65536 {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
-            // Use decoded Unit bytes as a scheduling hint, not a memory cap:
+            // Use full encoded row bytes as a scheduling hint, not a memory cap:
             // one-shot reads still authorize, hash and validate every row.
             // Memory-only sessions need joint reads for their only cache.
-            let section =
-                if self.store_limit != u64::MAX && method.bytes >= self.working_bytes as u64 {
-                    Section::Scan
-                } else {
-                    Section::Unit
-                };
+            let section = if self.store_limit != u64::MAX && method.row_bytes >= self.working_bytes
+            {
+                Section::Scan
+            } else {
+                Section::Unit
+            };
             return self.read_with(
                 uri,
                 c,
                 section,
                 (h, &r.session_id),
                 |tree, text| Ok(crate::java::from_tree(tree, text)),
-                |bytes| {
+                |bytes, row_len| {
+                    method.row_bytes = method.row_bytes.saturating_add(row_len);
                     method.bytes = method.bytes.saturating_add(bytes.len() as u64);
                     serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
                 },
