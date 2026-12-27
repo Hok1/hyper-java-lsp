@@ -2297,11 +2297,24 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         }
     }
 
-    rt.apply(&[saved(USE,"import static lib.Constants.java; class Caller { Api api; void f(Long id){api.run(id);} }"), saved("file:///fixture/Constants.java","package lib; public class Constants { public static Object java; }")]).unwrap();
-    let imported = query(Action::Diagnostics(Scope::File));
-    assert!(
-        matches!(&imported.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.is_empty()),
-        "{:?}",
-        imported.items
-    );
+    for caller in [
+        "class Caller { static class java {} Api api; void f(Long id){api.run(id);} }",
+        "class Caller { Api api; <java> void f(Long id){api.run(id);} }",
+        "import static lib.Constants.java; class Caller { Api api; void f(Long id){api.run(id);} }",
+    ] {
+        rt.apply(&[
+            saved(USE, caller),
+            saved(
+                "file:///fixture/Constants.java",
+                "package lib; public class Constants { public static Object java; }",
+            ),
+        ])
+        .unwrap();
+        let report = query(Action::Diagnostics(Scope::File));
+        assert!(
+            matches!(&report.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.is_empty()),
+            "{caller}: {:?}",
+            report.items
+        );
+    }
 }
