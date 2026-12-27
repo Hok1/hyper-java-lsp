@@ -865,21 +865,6 @@ impl Provider {
                 {
                     continue;
                 }
-                // A visible same-package class can mask a package prefix.
-                // Reject even if the candidate was visited earlier in this pass.
-                if let Some((package, head)) = package_shadow
-                    && f.top_level.iter().any(|&(i, _)| {
-                        let ty = &f.sites[i];
-                        ty.name == head && ty.owner.rsplit_once('.').map(|(p, _)| p) == package
-                    })
-                {
-                    if cancel() {
-                        return stop("cancelled");
-                    }
-                    let mut page = stop("partial");
-                    page["reason"] = json!("A visible type shadows the package qualifier");
-                    return page;
-                }
                 if r["operation"] == "references"
                     && matches!(hit.kind, "type" | "class" | "interface" | "enum" | "record")
                     && let Some(spans) = f.uses.get(hit.owner.as_ref())
@@ -905,6 +890,22 @@ impl Provider {
                         return stop("budgetExceeded");
                     }
                     remaining -= 1;
+                    // Check only module-visible declarations, in the existing scan.
+                    // A later shadow must also invalidate earlier emitted targets.
+                    if let Some((package, head)) = package_shadow
+                        && x.name == head
+                        && matches!(x.kind, "class" | "interface" | "record" | "enum")
+                    {
+                        let scope = x.owner.rsplit_once('.').map(|(p, _)| p);
+                        if scope == package
+                            || scope == Some("java.lang")
+                            || scope.is_some_and(|s| source.wildcard_scopes.iter().any(|v| v == s))
+                        {
+                            let mut page = stop("partial");
+                            page["reason"] = json!("A visible type shadows the package qualifier");
+                            return page;
+                        }
+                    }
                     let matches = match r["operation"].as_str() {
                         Some("implementation") => descendants.contains(x.owner.as_ref()),
                         _ => {
