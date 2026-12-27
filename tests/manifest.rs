@@ -1398,3 +1398,75 @@ fn test_static_import_competition_is_partial_for_both_owners() {
         assert!(page.items.is_empty() && !page.complete && page.reason.is_some());
     }
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() {
+    struct Wide(String);
+    const CALLER: &str = "file:///fixture/ZZCaller.java";
+    const BROKEN: &str = "file:///fixture/ZZIncomplete.java";
+    impl WorkspaceFiles for Wide {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            for i in 0..160 {
+                f(&format!("file:///fixture/F{i:03}.java"))?;
+            }
+            f(IMPL)?;
+            f(CALLER)?;
+            f(BROKEN)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            Ok(match u{
+                API=>"package p; interface Api { long run(); long run(Long arg); }".into(),
+                IMPL=>"package p; class Z implements Api { public long run(){return 0;} public long run(Long arg){return 1;} }".into(),
+                CALLER=>"package p; class Caller { Api api; long test(Long n){api.run(n); return api.run();} }".into(),
+                BROKEN=>"class Draft { void open(".into(),
+                _ if u.starts_with("file:///fixture/F")=>self.0.as_str().into(),
+                _=>return Err(Error::Denied),
+            })
+        }
+    }
+    let files = Arc::new(Wide(format!(
+        "class F {{ {} }}",
+        (0..48)
+            .map(|i| format!("int method{i}(){{return {i};}}"))
+            .collect::<String>()
+    )));
+    let dir = Disk::new();
+    let rt = Runtime::open_cached(
+        "W",
+        "file:///fixture/",
+        Arc::new(Budget::new(16_000_000)),
+        &dir.0,
+        1_500_000,
+    )
+    .unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let c = Cancellation::default();
+    for (op, src, dst) in [
+        ("references", API, CALLER),
+        ("definition", CALLER, API),
+        ("implementation", API, IMPL),
+    ] {
+        let offset = |u| {
+            let t = files.read(u).unwrap();
+            t.find("run()").unwrap() as u32
+        };
+        let mut r = request(&h, op, 0, offset(src));
+        r.document.as_mut().unwrap().uri = src.into();
+        let before = rt.cache_stats().unwrap().misses;
+        let page = collect(&p, &h, &r, &c);
+        assert_eq!(page.items.len(), 1, "{page:?}");
+        assert!(page.next_cursor.is_none());
+        assert_eq!(page.items[0].uri, dst);
+        assert_eq!(page.items[0].range.start.character, offset(dst));
+        if op == "references" {
+            assert_eq!(page.status, Status::Partial);
+            assert!(!page.complete);
+        }
+        let misses = rt.cache_stats().unwrap().misses - before;
+        assert!(misses < 100, "{op} loaded {misses} failed/cold v11 rows");
+    }
+}
