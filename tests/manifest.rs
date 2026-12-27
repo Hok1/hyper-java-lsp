@@ -1023,3 +1023,164 @@ fn project_diagnostics_do_not_rescan_every_target_for_call_free_files() {
         "read callbacks per page: {reads:?}"
     );
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn chain_cost() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry};
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        time::Instant,
+    };
+    const USE: &str = "file:///fixture/Caller.java";
+    const BOX: &str = "file:///fixture/Box.java";
+    struct Sources(BTreeMap<String, Arc<str>>, AtomicUsize, AtomicUsize);
+    impl WorkspaceFiles for Sources {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            self.2.fetch_add(1, Relaxed);
+            for k in self.0.keys() {
+                f(k)?;
+            }
+            Ok(())
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            self.1.fetch_add(1, Relaxed);
+            self.0.get(u).cloned().ok_or(Error::Denied)
+        }
+    }
+    let mut files = BTreeMap::<String, Arc<str>>::new();
+    for i in 0..128 {
+        files.insert(
+            format!("file:///fixture/F{i}.java"),
+            format!("package extra; class F{i} {{ String s; }}").into(),
+        );
+    }
+    files.insert(
+        BOX.into(),
+        "package repo; public interface Box<T> { String find(String x); T find(T x); }".into(),
+    );
+    files.insert(
+        "file:///fixture/Other.java".into(),
+        "package fake; public interface Box<T> { T find(T x); }".into(),
+    );
+    for i in 0..8 {
+        let ret = if i == 7 {
+            "repo.Box<Long>".into()
+        } else {
+            format!("factory.Link{}", i + 1)
+        };
+        let mut source = format!(
+            "package factory; public interface Link{i} {{ {ret} next(); void find(Long id); "
+        );
+        if i == 0 {
+            for j in 0..7 {
+                source.push_str(&format!("factory.Link0 step{j}(); "));
+            }
+            source.push_str("repo.Box<Long> box(); missing.Unknown broken(); ");
+        }
+        source.push('}');
+        files.insert(format!("file:///fixture/Link{i}.java"), source.into());
+    }
+    let mode = std::env::var("PROBE").unwrap();
+    let expr = match mode.as_str() {
+        "direct" => "b".to_string(),
+        "one" => "g.box()".to_string(),
+        "distinct" => format!("g{}", ".next()".repeat(8)),
+        "fluent" => "g.step0().step1().step2().step3().step4().step5().step6().box()".to_string(),
+        "missing" => "g.step0().broken()".to_string(),
+        _ => panic!(),
+    };
+    let src = format!(
+        "package app; import factory.Link0; import repo.Box; class Caller {{ Link0 g; Box<Long> b; \r\n void go(Long id){{ /* \u{1f600} */ {expr}.find(id); }} }}"
+    );
+    let at = |n| position(&src, src.find("find(").unwrap() + n).unwrap();
+    files.insert(USE.into(), src.clone().into());
+    assert_eq!(files.len(), 139);
+    let inputs = Arc::new(Sources(files, AtomicUsize::new(0), AtomicUsize::new(0)));
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(32_000_000));
+    let rt =
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 32_000_000).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), inputs.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    for name in ["hover", "signature", "complete"] {
+        let mut samples = vec![];
+        let mut counters = None;
+        for n in 0..21 {
+            let op = match name {
+                "hover" => Action::Hover(at(1)),
+                "signature" => Action::SignatureHelp(at(5)),
+                _ => Action::Completion {
+                    position: at(2),
+                    trigger: None,
+                },
+            };
+            let parses = java.parses();
+            let hits = rt.cache_stats().unwrap().hits;
+            let start = Instant::now();
+            let page = editor.run(
+                editor.query(
+                    "x",
+                    Some(Document {
+                        uri: USE.into(),
+                        version: 1,
+                    }),
+                    op,
+                    20,
+                ),
+                &c,
+            );
+            let elapsed = start.elapsed().as_micros();
+            let reads = inputs.1.swap(0, Relaxed);
+            let visits = inputs.2.swap(0, Relaxed);
+            let delta = java.parses() - parses;
+            let hits = rt.cache_stats().unwrap().hits - hits;
+            assert_eq!(page.status, Status::Partial);
+            assert!(page.next.is_none());
+            if mode == "missing" {
+                assert!(page.items.is_empty(), "{:?}", page.items);
+            } else {
+                match name {
+                    "hover" => assert!(
+                        matches!(&page.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==BOX && signature=="find(Long)"),
+                        "{:?}",
+                        page.items
+                    ),
+                    "signature" => assert!(
+                        matches!(&page.items[..],[Entry::SignatureHelp{signatures,active_signature,..}] if signatures==&["find(String)","find(Long)"] && *active_signature==1),
+                        "{:?}",
+                        page.items
+                    ),
+                    _ => assert!(
+                        matches!(&page.items[..],[Entry::Completion{label:a,..},Entry::Completion{label:b,..}] if a=="find(String)"&&b=="find(Long)"),
+                        "{:?}",
+                        page.items
+                    ),
+                }
+            }
+            if n == 0 {
+                println!("FIRST {mode} {name} us={elapsed} parses={delta} hits={hits}");
+            } else {
+                assert_eq!(delta, 0);
+                assert_eq!(
+                    *counters.get_or_insert((reads, visits, hits)),
+                    (reads, visits, hits)
+                );
+                samples.push(elapsed);
+            }
+        }
+        samples.sort();
+        let (reads, visits, hits) = counters.unwrap();
+        println!(
+            "MEASURE {mode} {name} median_us={} p95_us={} reads={reads} visits={visits} hits={hits} lease_peak={}",
+            (samples[9] + samples[10]) / 2,
+            samples[18],
+            budget.peak()
+        );
+    }
+}
