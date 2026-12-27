@@ -1,37 +1,42 @@
-name: Java navigation checks
-on: [push, pull_request]
+name: Windows editor journey probe
+on:
+  push:
+    branches: [ci/verify-import-33]
 permissions:
   contents: read
 jobs:
-  check:
+  probe:
     runs-on: windows-2022
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo fetch --locked
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
+        with:
+          ref: 7e91f3066ab768ff0defcc5294be654dcee0cf43
+          persist-credentials: false
       - shell: pwsh
         run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne '7e91f3066ab768ff0defcc5294be654dcee0cf43') { throw "unexpected source" }
+          if ((Get-Content docs/CORE_REVISION -First 1) -ne 'ff1690cae0e8c672ab0d1d1867af7501a6a444ce') { throw "unexpected Core" }
+          rustc -vV
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $events = cargo test --release --locked --offline -j1 --target x86_64-pc-windows-msvc --test editor --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path probes | Out-Null
+          foreach ($line in $events) {
+            $obj = $line | ConvertFrom-Json
+            if ($obj.executable -and $obj.target.kind -contains "test") {
+              $name = $obj.target.name
+              Copy-Item $obj.executable "probes/$name.exe"
+              "probe=$name bytes=$((Get-Item $obj.executable).Length) sha256=$((Get-FileHash $obj.executable).Hash)"
+            }
           }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
+          if (@(Get-ChildItem probes).Count -ne 1) { throw "missing test" }
       - uses: actions/upload-artifact@v4
         with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          name: editor-windows-x64
+          path: probes/*.exe
+          retention-days: 2
+          if-no-files-found: error
+          compression-level: 9
