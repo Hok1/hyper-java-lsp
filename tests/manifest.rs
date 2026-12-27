@@ -400,6 +400,80 @@ fn ruoyi_batches() {
     {
         assert_eq!(java.parses(), 0);
         assert_eq!(rt.cache_stats().unwrap().hits, 1064);
+        let profile = paths
+            .iter()
+            .copied()
+            .find(|path| path.ends_with("/SysProfileController.java"))
+            .unwrap();
+        let user = paths
+            .iter()
+            .copied()
+            .find(|path| path.ends_with("/SysUserController.java"))
+            .unwrap();
+        let check = |id: &str, shift: u32| {
+            let start = std::time::Instant::now();
+            let p = java.provider_with_files(rt.session(id).unwrap(), files.clone());
+            let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+            let mut r = request(&h, "references", 51, 19);
+            r.document.as_mut().unwrap().uri = api.to_string();
+            r.session_id = id.into();
+            r.limit = 20;
+            let page = collect(&p, &h, &r, &c);
+            assert_eq!(page.status, Status::Ok, "{page:?}");
+            assert!(page.complete && page.next_cursor.is_none());
+            assert_eq!(page.items.len(), 3);
+            for (item, (uri, line, col)) in
+                page.items
+                    .iter()
+                    .zip([(profile, 98 + shift, 35), (user, 107, 42), (user, 225, 35)])
+            {
+                assert_eq!(item.uri, uri);
+                assert_eq!(item.confidence, Confidence::Exact);
+                assert_eq!(
+                    item.range.start,
+                    Position {
+                        line,
+                        character: col
+                    }
+                );
+                assert_eq!(
+                    item.range.end,
+                    Position {
+                        line,
+                        character: col + 14
+                    }
+                );
+            }
+            eprintln!(
+                "references session={id} shift={shift} elapsed_us={} parses={} hits={}",
+                start.elapsed().as_micros(),
+                java.parses(),
+                rt.cache_stats().unwrap().hits
+            );
+            assert_eq!(java.parses(), 1);
+        };
+        rt.apply(&[Change::Edit {
+            session: "S".into(),
+            document: Document {
+                uri: profile.into(),
+                version: 2,
+            },
+            text: format!("\n{}", files.read(profile).unwrap()).into(),
+        }])
+        .unwrap();
+        assert!(matches!(
+            h.file_facts("S", java.analysis(), profile, &c),
+            Err(Error::Stale)
+        ));
+        check("S", 1);
+        check("clean", 0);
+        rt.apply(&[Change::Close {
+            session: "S".into(),
+            uri: profile.into(),
+        }])
+        .unwrap();
+        check("S", 0);
+        assert!(session.handle().list().is_empty());
     }
 }
 
