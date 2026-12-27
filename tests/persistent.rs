@@ -283,12 +283,11 @@ fn scoped_generic_upgrades_only_on_demand() {
     let caller = "class C { static class Box<T> {} lib.Box<String> value; }";
     let use_uri = "file:///fixture/Caller.java";
     let api = "file:///fixture/Box.java";
+    let owner = "A".repeat(4100);
+    let library =
+        format!("package lib; public class Box<T> {{}} class {owner} {{ class Inner {{}} }}");
     let files = || {
-        [
-            (use_uri, caller),
-            (api, "package lib; public class Box<T> {}"),
-        ]
-        .map(|(uri, text)| Change::Saved {
+        [(use_uri, caller), (api, library.as_str())].map(|(uri, text)| Change::Saved {
             uri: uri.into(),
             text: text.into(),
         })
@@ -327,5 +326,24 @@ fn scoped_generic_upgrades_only_on_demand() {
         assert_eq!(page.items[0].confidence, Confidence::Exact);
         assert_eq!(java.parses(), parses);
         assert_eq!(rt.cache_stats().unwrap().hits, hits);
+        let hosted = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let q = hosted.query(
+            "long",
+            Document {
+                uri: api.into(),
+                version: 1,
+            },
+            None,
+            10,
+        );
+        let structure = hosted.structure(&q, &c);
+        assert_eq!(structure.items.len(), 3);
+        assert_eq!(structure.items[1].name, owner);
+        assert_eq!(structure.items[2].name, "Inner");
+        assert_eq!(
+            structure.items[2].parent_id.as_ref(),
+            Some(&structure.items[1].symbol_id)
+        );
+        assert_eq!(java.parses(), parses);
     }
 }
