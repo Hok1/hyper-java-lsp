@@ -1691,6 +1691,10 @@ fn service_journey_public() {
         "class Controller { Users users; void read(Long userId) {\n users.selectUserById(userId);\n users.selectUserById(userId); } }",
         0,
         [1, 2],
+        Some((
+            "class Profile { Users users; void go() { Long userId = 1L; users.selectUserById(userId); } }",
+            0,
+        )),
     );
 }
 
@@ -1698,13 +1702,31 @@ fn service_journey_public() {
 #[ignore = "requires authorized local RuoYi source"]
 fn service_journey_ruoyi() {
     let (api, caller) = user_sources();
-    service_journey(&api, &caller, 51, [107, 225]);
+    service_journey(&api, &caller, 51, [107, 225], None);
 }
 
-fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
+#[test]
+#[ignore = "requires authorized local RuoYi source"]
+fn ruoyi_both_controllers() {
+    let (api, caller) = user_sources();
+    let profile=std::fs::read_to_string("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysProfileController.java").unwrap();
+    service_journey(&api, &caller, 51, [107, 225], Some((&profile, 98)));
+}
+
+fn service_journey(
+    api: &str,
+    caller: &str,
+    declaration: u32,
+    lines: [u32; 2],
+    profile: Option<(&str, u32)>,
+) {
+    const PROFILE: &str = "file:///fixture/Profile.java";
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
     rt.apply(&[saved(API, api), saved(USE, caller)]).unwrap();
+    if let Some((text, _)) = profile {
+        rt.apply(&[saved(PROFILE, text)]).unwrap();
+    }
     let open = |session: &str| {
         let p = facts.provider(rt.session(session).unwrap());
         let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
@@ -1790,7 +1812,16 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
         "{:?}",
         members.items
     );
-    let check = |expected: &[u32]| {
+    let check = |remaining: &[u32]| {
+        let mut expected = remaining
+            .iter()
+            .map(|&line| (USE, line))
+            .collect::<Vec<_>>();
+        if !remaining.is_empty()
+            && let Some((_, line)) = profile
+        {
+            expected.push((PROFILE, line));
+        }
         let mut page = diagnostics();
         assert_eq!(page.status, Status::Partial);
         let mut items = page.items.clone();
@@ -1806,10 +1837,15 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
         let got = items
             .iter()
             .map(|item| match item {
-                Entry::Diagnostic { location, rule, .. }
-                    if location.document.uri == USE && rule == "java.argument.type" =>
-                {
-                    location.range.start.line
+                Entry::Diagnostic {
+                    location,
+                    rule,
+                    related,
+                    ..
+                } if rule == "java.argument.type" => {
+                    assert_eq!(related[0].document, doc(API, 2));
+                    assert_eq!(related[0].range.start.line, declaration);
+                    (location.document.uri.as_str(), location.range.start.line)
                 }
                 _ => panic!("unexpected {item:?}"),
             })
@@ -1820,6 +1856,7 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
         assert!(clean.items.is_empty() && clean.next.is_none());
         page
     };
+    let stale_next = diagnostics().next.unwrap();
     let errors = check(&lines);
     let Entry::Diagnostic { id, location, .. } = &errors.items[0] else {
         unreachable!()
@@ -1842,6 +1879,7 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     );
     rt.apply(&[edit(USE, 2, &fixed)]).unwrap();
     assert_eq!(a.revalidate(&fixes, &c), Err(Status::Stale));
+    assert_eq!(a.run(stale_next, &c).status, Status::Stale);
     check(&lines[1..]);
     // Replay the original text as a new version, without touching the source tree.
     rt.apply(&[edit(USE, 3, caller)]).unwrap();
