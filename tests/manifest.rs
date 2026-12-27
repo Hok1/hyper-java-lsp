@@ -948,8 +948,8 @@ fn page_cost() {
                 )
             };
             vec![
-                (API, Files.read(API).unwrap()),
                 ("file:///fixture/A.java", caller("A").into()),
+                (API, Files.read(API).unwrap()),
                 ("file:///fixture/B.java", caller("B").into()),
             ]
         } else {
