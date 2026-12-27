@@ -2144,12 +2144,12 @@ fn enum_members_after_constants_keep_one_indent_and_valid_selections() {
     let epoch = || h.revision();
     let e = Editor::new(&h, "S", &epoch, Some(&p));
     let c = Cancellation::default();
-    let ticket = |selection| {
+    let request = |version, selection| {
         e.query(
             "fmt",
             Some(Document {
                 uri: USE.into(),
-                version: 1,
+                version,
             }),
             Action::Format {
                 selection,
@@ -2159,6 +2159,7 @@ fn enum_members_after_constants_keep_one_indent_and_valid_selections() {
             20,
         )
     };
+    let ticket = |selection| request(1, selection);
     let whole = e.run(ticket(None), &c);
     assert_eq!(whole.status, Status::Partial);
     let [Entry::Format { edits, .. }] = &whole.items[..] else {
@@ -2193,8 +2194,20 @@ fn enum_members_after_constants_keep_one_indent_and_valid_selections() {
     let cancelled = Cancellation::default();
     cancelled.cancel();
     assert_eq!(e.run(ticket(None), &cancelled).status, Status::Cancelled);
-    rt.apply(&[saved(USE, "enum Mode { OFF }")]).unwrap();
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: USE.into(),
+            version: 2,
+        },
+        text: src.replace("OFF", "IDLE").into(),
+    }])
+    .unwrap();
     assert_eq!(e.revalidate(&selected, &c), Err(Status::Stale));
+    assert_eq!(e.run(ticket(None), &c).status, Status::Stale);
+    assert!(!e.run(request(2, None), &c).items.is_empty());
     rt.revoke();
-    assert!(e.run(ticket(None), &c).items.is_empty());
+    let denied = e.run(request(2, None), &c);
+    assert_eq!(denied.status, Status::Stale);
+    assert!(denied.items.is_empty());
 }
