@@ -65,7 +65,7 @@ H1 仍为草案。Cargo.toml 与 Cargo.lock 锁定 [Core SHA](docs/CORE_REVISION
 
 ## 独立验证
 
-默认构建不引入归档解压依赖。宿主需要为一次定义查询提供显式授权源码条目时，使用 `--features sources-jar`，用法见 [tests/sources.rs](tests/sources.rs)。此入口只消费调用者提供的字节。每页均须由宿主重新确认授权并提供归档。仅搜索一个外部条目时，命中也只返回 partial / inferred，不能证明完整类路径。续页绑定条目 URI 和源码内容，游标不能代替授权，也不能与 query_with_dependency 混用。
+默认构建不引入归档解压依赖。宿主需要为一次定义、类型定义或悬停查询提供显式授权源码条目时，使用 `--features sources-jar`，用法见 [tests/sources.rs](tests/sources.rs)。此入口只消费调用者提供的字节。每页均须由宿主重新确认授权并提供归档。仅搜索一个外部条目时，命中也只返回 partial / inferred，不能证明完整类路径。续页绑定条目 URI 和源码内容，游标不能代替授权，也不能与 query_with_dependency 混用。
 
 ~~~sh
 cargo test --workspace --locked --offline --all-features
@@ -105,7 +105,7 @@ Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_wit
 
 当前 Core 会话未提供上述外部清单及带版本的依赖读取。旧版可选 `sources-jar` 仅处理调用方显式提供的单次归档内容。合成测试使用工作区内的模块和 Java 声明，不代表已安装 JDK 或已接通外部仓库。语言库不扫描全局缓存、不执行 Maven。
 
-可用独立库入口 `Provider::query_with_dependency(request, host, uri, cancel, limit)` 对宿主已选定的单个 UTF-8 源码条目查询定义。仅本地定义为空且不完整时调用 `HostServices::read_dependency`，结果保留 Partial。宿主必须绑定同一工作区、会话和授权域，提供可信 URI，不能从请求或项目拼装路径。仅 revision 相同无法证明授权域一致。续页会重新检查授权和内容，宿主在打开目标前仍须重新校验。单条目最多 2 MiB，租约只计输入正文，解析临时内存另计。此入口不更改 editor.v1，也不代表 Desktop 已安装外部依赖。
+可用独立库入口 `Provider::query_with_dependency(request, host, uri, cancel, limit)` 对宿主已选定的单个 UTF-8 源码条目查询定义、类型定义或悬停信息。仅本地结果为空且不完整时调用 `HostServices::read_dependency`，结果保留 Partial。宿主必须绑定同一工作区、会话和授权域，提供可信 URI，不能从请求或项目拼装路径。仅 revision 相同无法证明授权域一致。续页会重新检查授权和内容，宿主在打开目标前仍须重新校验。单条目最多 2 MiB，租约只计输入正文，解析临时内存另计。此入口不更改 editor.v1，也不代表 Desktop 已安装外部依赖。
 
 ### 大型 Java 事实
 
