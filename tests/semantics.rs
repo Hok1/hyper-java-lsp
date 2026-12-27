@@ -583,3 +583,21 @@ fn mapper_inherited_property_follows_visible_superclass() {
         json!("package model; public class User extends Loop {} class Loop extends User {}");
     assert_eq!(query(&docs, "Mapper.xml", "createBy")["items"], json!([]));
 }
+
+#[test]
+fn unfinished_class_keeps_type_reference_and_reports_syntax_gap() {
+    let docs = json!({"C.java":"interface Api {}\r\nclass C {\r\n  /*\u{1F600}*/ Api value;"});
+    let p = create_provider("W", 1, "file:///src/", &docs).unwrap();
+    let page = p.query(&json!({
+        "contract":"H1","operation":"references","workspaceId":"W","sessionId":"S",
+        "revision":1,"requestId":"1","includeDeclaration":false,
+        "document":{"uri":"file:///src/C.java","version":1},"position":{"line":0,"character":10}
+    }));
+    assert_eq!(page["status"], "partial", "{page}");
+    assert_eq!(page["complete"], false);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(
+        page["items"][0]["range"],
+        json!({"start":{"line":2,"character":9},"end":{"line":2,"character":12}})
+    );
+}
