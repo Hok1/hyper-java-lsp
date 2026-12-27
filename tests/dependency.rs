@@ -167,3 +167,25 @@ fn authorized_generic_import_does_not_override_a_nested_type() {
     assert_eq!(page["status"], "partial");
     assert_eq!(page["items"], json!([]));
 }
+
+#[test]
+fn explicit_generic_owner_still_requires_a_current_grant() {
+    let caller = "class C { static class Box<T> {} lib.Box<String> value; }";
+    let p = create_provider("W", 1, "file:///w/", &json!({"Caller.java":caller})).unwrap();
+    let uri = "jar:file:///synthetic/lib.jar!/lib/Box.java";
+    let host = || MemoryHost::new("file:///w/", 65536, 1, BTreeMap::new());
+    let grant = host().with_dependencies(BTreeMap::from([(
+        uri.into(),
+        "package lib; public class Box<T> {}".into(),
+    )]));
+    let q = json!({"contract":"H1","operation":"typeDefinition","workspaceId":"W","revision":1,"sessionId":"S","requestId":"type","document":{"uri":"file:///w/Caller.java","version":1},"position":{"line":0,"character":caller.find("value").unwrap()}});
+    let c = Cancellation::default();
+    let page = p.query_with_dependency(&q, &grant, uri, &c, 4096).unwrap();
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["items"][0]["uri"], uri);
+    assert_eq!(page["items"][0]["confidence"], "inferred");
+    assert!(matches!(
+        p.query_with_dependency(&q, &host(), uri, &c, 4096),
+        Err(Error::Denied)
+    ));
+}
