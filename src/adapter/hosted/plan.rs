@@ -652,7 +652,9 @@ fn differential() {
     for (label, op, docs, src, needle, expected) in cases {
         let mut parser=tree_sitter::Parser::new();
         parser.set_language(&tree_sitter_java::LANGUAGE.into()).unwrap();
-        for (file,body) in docs.as_object().unwrap(){
+        let mut extras=json!({"Broken.java":"class Broken { void go( { new T().run(); }","Pairs.java":"import lombok.Data; @Data class Box<T extends Number> extends Base<T> implements Left<T>, Right<T>{T key; boolean active; @Inject Box(T a){} class Inner {void go(){ Box.this.getKey(); }} }","Utf.java":"class A { /* \u{2603} */ void call() { Runnable r=new Runnable(){ public void run(){} }; } }"});
+        if label!="missing"{extras=json!({});}
+        for (file,body) in docs.as_object().unwrap().iter().chain(extras.as_object().unwrap()){
             if !file.ends_with(".java"){continue;}
             let src=body.as_str().unwrap();
             let tree=parser.parse(src,None).unwrap();
@@ -698,8 +700,9 @@ fn differential() {
                     p.files.insert(path, unit);
                     continue;
                 }
-                let copy: Unit =
-                    serde_json::from_value(serde_json::to_value(&unit).unwrap()).unwrap();
+                let src=docs[path.strip_prefix("file:///src/").unwrap()].as_str().unwrap();
+                let tree=parser.parse(src,None).unwrap();
+                let copy=crate::java::field_candidates(&tree,src);
                 let row = record(&mut pool, copy, &mut [0; 7]);
                 if needed(&row, op, id, ty) {
                     if let Some(target) = method_target(unit, &key, &owner, r.operation) {
