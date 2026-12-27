@@ -331,7 +331,7 @@ impl EditorProvider for JavaProvider {
                     parser
                         .set_language(&tree_sitter_java::LANGUAGE.into())
                         .map_err(|_| Status::Error)?;
-                    let imports = ImportContext::read(&mut parser, &snap.text)?;
+                    let imports = ImportContext::read(&mut parser, &snap.text, left.len()..end)?;
                     for path in paths
                         .iter()
                         .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
@@ -1012,16 +1012,21 @@ fn final_scalar(name: &str) -> bool {
     )
 }
 
-struct ImportContext {
+struct ImportContext<'a> {
     package: String,
     existing: Vec<String>,
     reserved: std::collections::BTreeSet<String>,
+    used_names: std::collections::BTreeSet<&'a str>,
     insertion: Position,
     newline: &'static str,
     leading: bool,
 }
-impl ImportContext {
-    fn read(parser: &mut tree_sitter::Parser, text: &str) -> Outcome<Self> {
+impl<'a> ImportContext<'a> {
+    fn read(
+        parser: &mut tree_sitter::Parser,
+        text: &'a str,
+        replaced: std::ops::Range<usize>,
+    ) -> Outcome<Self> {
         let tree = parser.parse(text, None).ok_or(Status::Error)?;
         let mut package = String::new();
         let mut existing = Vec::new();
@@ -1051,9 +1056,22 @@ impl ImportContext {
             }
         }
         let mut reserved = std::collections::BTreeSet::new();
+        let mut used_names = std::collections::BTreeSet::new();
         let mut cursor = tree.walk();
         loop {
             let n = cursor.node();
+            // A new single-type import changes resolution throughout this unit.
+            // Java also permits simple type names in annotations and expressions
+            // (String.valueOf). Keep ambiguous identifiers conservative.
+            if matches!(n.kind(), "type_identifier" | "identifier")
+                && n.byte_range() != replaced
+                && !n.parent().is_some_and(|p| {
+                    matches!(p.kind(), "scoped_type_identifier" | "scoped_identifier")
+                        && p.start_byte() != n.start_byte()
+                })
+            {
+                used_names.insert(&text[n.byte_range()]);
+            }
             let id = match n.kind() {
                 "class_declaration"
                 | "interface_declaration"
@@ -1092,6 +1110,7 @@ impl ImportContext {
             package,
             existing,
             reserved,
+            used_names,
             insertion: hyper_lsp_core::position(text, insert).map_err(status)?,
             newline,
             leading: insert > 0 && !text[..insert].ends_with('\n'),
@@ -1112,7 +1131,10 @@ impl ImportContext {
         if !local && (package.is_empty() || !public) {
             return Ok(None);
         }
-        let conflict = self.reserved.contains(&ty.name)
+        let would_import =
+            !local && package != "java.lang" && !self.existing.iter().any(|s| s == full);
+        let conflict = (would_import && self.used_names.contains(ty.name.as_str()))
+            || self.reserved.contains(&ty.name)
             || self
                 .existing
                 .iter()
@@ -1122,7 +1144,7 @@ impl ImportContext {
                 return Ok(None);
             }
             insert = full.into();
-        } else if !local && package != "java.lang" && !self.existing.iter().any(|s| s == full) {
+        } else if would_import {
             let prefix = if self.leading { self.newline } else { "" };
             imports.push(Edit {
                 range: Range {
