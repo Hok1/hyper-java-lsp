@@ -338,10 +338,20 @@ impl Shared {
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
         if method.bytes <= self.store_limit || self.working_bytes < 65536 {
+            // Avoid promoting a bulk SQLite scan into the interactive hot set.
+            // Use decoded Unit bytes as a scheduling hint, not a memory cap:
+            // one-shot reads still authorize, hash and validate every row.
+            // Memory-only sessions need joint reads for their only cache.
+            let section =
+                if self.store_limit != u64::MAX && method.bytes >= self.working_bytes as u64 {
+                    Section::Scan
+                } else {
+                    Section::Unit
+                };
             return self.read_with(
                 uri,
                 c,
-                Section::Unit,
+                section,
                 (h, &r.session_id),
                 |tree, text| Ok(crate::java::from_tree(tree, text)),
                 |bytes| {
