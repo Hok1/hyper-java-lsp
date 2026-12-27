@@ -4,9 +4,11 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - run: rustup show
       - run: cargo fetch --locked
       - name: Verify single locked Core for Windows
@@ -22,29 +24,21 @@ jobs:
             if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
             Write-Output "java features=[$features] core=$($core[0].version) source=$source"
           }
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
-        run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
-          }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          repository: yangzongzhuan/RuoYi-Vue
+          ref: e7e155063cfd8d6993625835b5bd3910260cc981
+          path: target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981
+          persist-credentials: false
+      - name: Check historic Java baseline
+        shell: pwsh
+        run: |
+          git diff --exit-code eb569483c8c9e6ee3e3615a0d1ae7557e9ee4e6a HEAD -- Cargo.toml Cargo.lock docs/CORE_REVISION src examples tests
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $sha='e7e155063cfd8d6993625835b5bd3910260cc981'
+          if ((git -C "target/real/RuoYi-Vue-$sha" rev-parse HEAD) -ne $sha) {throw 'source mismatch'}
+      - name: Nonresident RuoYi without SQLite
+        run: cargo test --release --locked --offline --test manifest -- ruoyi_batches --exact --ignored --nocapture --test-threads=1
+      - name: Nonresident RuoYi with SQLite and overlays
+        if: success() || failure()
+        run: cargo test --release --locked --offline --all-features --test manifest -- ruoyi_batches --exact --ignored --nocapture --test-threads=1
