@@ -1740,13 +1740,13 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     let query = |action| a.run(a.query("file", Some(doc(USE, 1)), action, 20), &c);
     let diagnostics = || {
         a.run(
-            a.query("project", None, Action::Diagnostics(Scope::Project), 20),
+            a.query("project", None, Action::Diagnostics(Scope::Project), 1),
             &c,
         )
     };
     let other = || {
         b.run(
-            b.query("other", None, Action::Diagnostics(Scope::Project), 20),
+            b.query("other", None, Action::Diagnostics(Scope::Project), 1),
             &c,
         )
     };
@@ -1767,6 +1767,10 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     assert!(
         matches!(&query(sig()).items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["selectUserById(String)"])
     );
+    let unchanged = b.run(b.query("signature", Some(doc(USE, 1)), sig(), 20), &c);
+    assert!(
+        matches!(&unchanged.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["selectUserById(Long)"])
+    );
     let members = query(Action::Completion {
         position: position(caller, at + "selectUserByI".len()).unwrap(),
         trigger: None,
@@ -1779,9 +1783,17 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     let check = |expected: &[u32]| {
         let page = diagnostics();
         assert_eq!(page.status, Status::Partial);
-        assert!(page.next_cursor.is_none());
-        let got = page
-            .items
+        let mut items = page.items.clone();
+        let mut next = page.next.clone();
+        while let Some(q) = next {
+            assert!(items.len() < expected.len());
+            let more = a.run(q, &c);
+            assert_eq!(more.status, Status::Partial);
+            assert_eq!(more.items.len(), 1);
+            items.extend(more.items);
+            next = more.next;
+        }
+        let got = items
             .iter()
             .map(|item| match item {
                 Entry::Diagnostic { location, rule, .. }
@@ -1795,7 +1807,7 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
         assert_eq!(got, expected);
         let clean = other();
         assert_eq!(clean.status, Status::Partial);
-        assert!(clean.items.is_empty() && clean.next_cursor.is_none());
+        assert!(clean.items.is_empty() && clean.next.is_none());
         page
     };
     let errors = check(&lines);
