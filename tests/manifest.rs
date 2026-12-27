@@ -181,8 +181,8 @@ fn workspace_page_checks_files_past_the_last_visible_match() {
     struct Tail(bool);
     impl WorkspaceFiles for Tail {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-            f(IMPL)?;
-            f(API)
+            f(API)?;
+            f(IMPL)
         }
         fn read(&self, uri: &str) -> Result<Arc<str>> {
             if uri == IMPL {
