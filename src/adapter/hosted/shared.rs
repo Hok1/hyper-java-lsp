@@ -183,6 +183,19 @@ impl Shared {
         (h, id): (&Handle, &str),
         extract: impl FnOnce(&tree_sitter::Tree, &str) -> Result<T>,
     ) -> Result<T> {
+        self.read_with(uri, c, part, (h, id), extract, |bytes| {
+            serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
+        })
+    }
+    fn read_with<T>(
+        &self,
+        uri: &str,
+        c: &Cancellation,
+        part: Section,
+        (h, id): (&Handle, &str),
+        extract: impl FnOnce(&tree_sitter::Tree, &str) -> Result<T>,
+        decode: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
         let facts = if h.has_manifest() {
@@ -235,7 +248,27 @@ impl Shared {
         };
         #[cfg(test)]
         let _timer = crate::route_probe::start("decode");
-        serde_json::from_slice(section).map_err(|_| Error::Invalid)
+        decode(section)
+    }
+    pub(super) fn structure_page(
+        &self,
+        h: &Handle,
+        q: &hyper_lsp_core::hosted::HostedQuery,
+        c: &Cancellation,
+    ) -> hyper_lsp_core::hosted::HostedResult<hyper_lsp_core::hosted::Declaration> {
+        let scope = q.scope();
+        self.read_with(
+            &scope.document.uri,
+            c,
+            Section::Declarations,
+            (h, &scope.session_id),
+            |tree, text| {
+                Ok(views::from_tree(scope.document.clone(), text, c, tree)
+                    .and_then(|file| file.structure_page(q)))
+            },
+            |bytes| Ok(views::decode_page(bytes, q, c)),
+        )
+        .map_err(super::status)?
     }
     pub(super) fn route_unit(
         &self,
