@@ -110,7 +110,7 @@ fn scale() {
     let c = Cancellation::default();
     let open = || {
         let budget = Arc::new(Budget::new(100_000_000));
-        let rt = Runtime::open_cached("W", "file:///fixture/", budget.clone(), &db, 1_200_000_000)
+        let rt = Runtime::open_cached("W", "file:///fixture/", budget.clone(), &db, 100_000_000)
             .unwrap();
         let j = JavaFacts::install(&rt, 4_000_000).unwrap();
         (budget, rt, j)
@@ -120,6 +120,7 @@ fn scale() {
         let (budget, rt, j) = open();
         let s = rt.session("S").unwrap();
         let inputs = files.paths.keys().map(String::as_str).collect::<Vec<_>>();
+        let mut failed = 0;
         for chunk in inputs.chunks(32) {
             let changes = chunk
                 .iter()
@@ -135,14 +136,22 @@ fn scale() {
                 .map(|u| s.view(j.analysis(), u).unwrap())
                 .collect::<Vec<_>>();
             if !views.is_empty() {
-                s.facts_batch(&views, &c).unwrap();
+                if let Err(e) = s.facts_batch(&views, &c) {
+                    if failed == 0 {
+                        println!(
+                            "MIX {name} durable batch denied {e:?} at parse {}",
+                            j.parses()
+                        );
+                    }
+                    failed += views.len();
+                }
             }
             rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
         }
         assert!(s.handle().list().is_empty());
         let stats = rt.cache_stats().unwrap();
         println!(
-            "MIX {name} cold ms={} parses={} writes={} disk={} peak={} denials={}",
+            "MIX {name} cold failed_files={failed} ms={} parses={} writes={} disk={} peak={} denials={}",
             t.elapsed().as_millis(),
             j.parses(),
             stats.writes,
@@ -218,6 +227,39 @@ fn scale() {
             r.cursor = page.next_cursor;
         }
     };
+    let mut ws = def.clone();
+    ws.operation = Operation::WorkspaceSymbol;
+    ws.position = None;
+    ws.document = None;
+    ws.query = Some(
+        if stress {
+            "ZImpl"
+        } else {
+            "ResourceManagerAdministrationProtocol"
+        }
+        .into(),
+    );
+    for i in 0..2 {
+        let t = Instant::now();
+        let page = collect(&p, &h, &ws, &c);
+        let matched = page
+            .items
+            .iter()
+            .filter(|x| {
+                x.name == *ws.query.as_ref().unwrap()
+                    && matches!(x.kind.as_str(), "class" | "interface")
+            })
+            .count();
+        println!(
+            "MIX {name} ws-{i} us={} status={:?} complete={} more={} n={} anchors={matched} parses={}",
+            t.elapsed().as_micros(),
+            page.status,
+            page.complete,
+            page.next_cursor.is_some(),
+            page.items.len(),
+            j.parses()
+        );
+    }
     for i in 0..3 {
         run(
             &p,
@@ -246,34 +288,44 @@ fn scale() {
     );
     let epoch = || h.revision();
     let editor = Editor::new(&h, "S", &epoch, Some(&p));
-    for action in [
-        Action::Completion {
-            position: Position {
-                character: caller_pos.character + 2,
-                ..caller_pos
+    for round in 0..2 {
+        for (index, action) in [
+            Action::Completion {
+                position: Position {
+                    character: caller_pos.character + 2,
+                    ..caller_pos
+                },
+                trigger: None,
             },
-            trigger: None,
-        },
-        Action::Diagnostics(Scope::File),
-    ] {
-        let t = Instant::now();
-        let q = editor.query(
-            "local",
-            Some(Document {
-                uri: caller.clone(),
-                version: 1,
+            Action::SignatureHelp(Position {
+                character: caller_pos.character + method.len() as u32 + 1,
+                ..caller_pos
             }),
-            action,
-            200,
-        );
-        let page = editor.run(q, &c);
-        println!(
-            "MIX {name} editor ms={} status={:?} n={} first={:?}",
-            t.elapsed().as_millis(),
-            page.status,
-            page.items.len(),
-            page.items.first()
-        );
+            Action::Hover(caller_pos),
+            Action::Diagnostics(Scope::File),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = Instant::now();
+            let q = editor.query(
+                "local",
+                Some(Document {
+                    uri: caller.clone(),
+                    version: 1,
+                }),
+                action,
+                200,
+            );
+            let page = editor.run(q, &c);
+            println!(
+                "MIX {name} editor-{index} round={round} ms={} status={:?} n={} first={:?}",
+                t.elapsed().as_millis(),
+                page.status,
+                page.items.len(),
+                page.items.first()
+            );
+        }
     }
     let text = files.read(&api).unwrap();
     rt.apply(&[Change::Edit {
@@ -299,6 +351,25 @@ fn scale() {
             line: api_pos.line + 1,
             ..api_pos
         },
+    );
+    let epoch = || handle.revision();
+    let editor = Editor::new(&handle, "S", &epoch, Some(&next));
+    let t = Instant::now();
+    let q = editor.query(
+        "changed",
+        Some(Document {
+            uri: caller.clone(),
+            version: 1,
+        }),
+        Action::Diagnostics(Scope::File),
+        200,
+    );
+    let page = editor.run(q, &c);
+    println!(
+        "MIX {name} changed_diagnostics us={} status={:?} items={}",
+        t.elapsed().as_micros(),
+        page.status,
+        page.items.len()
     );
     rt.revoke();
     let denied = collect(&next, &handle, &def, &c);
