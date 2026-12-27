@@ -337,7 +337,7 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        if method.bytes <= self.store_limit {
+        if method.bytes <= self.store_limit || self.working_bytes < 65536 {
             return self.read_with(
                 uri,
                 c,

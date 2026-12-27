@@ -1402,36 +1402,46 @@ fn test_static_import_competition_is_partial_for_both_owners() {
 #[cfg(all(windows, feature = "persistent"))]
 #[test]
 fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() {
-    struct Wide(String);
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Wide(String, AtomicBool);
+    const TYPE: &str = "file:///fixture/ZZUser.java";
     const CALLER: &str = "file:///fixture/ZZCaller.java";
     const BROKEN: &str = "file:///fixture/ZZIncomplete.java";
     impl WorkspaceFiles for Wide {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-            f(API)?;
             for i in 0..160 {
-                f(&format!("file:///fixture/F{i:03}.java"))?;
+                f(&format!("file:///fixture/A0{i:03}.java"))?;
             }
+            f(API)?;
             f(IMPL)?;
             f(CALLER)?;
-            f(BROKEN)
+            f(BROKEN)?;
+            f(TYPE)
         }
         fn read(&self, u: &str) -> Result<Arc<str>> {
+            if u == TYPE && self.1.load(Ordering::Relaxed) {
+                return Err(Error::Denied);
+            }
             Ok(match u{
+                TYPE=>"package p; import lombok.Getter; @Getter class User { String name; }".into(),
                 API=>"package p; interface Api { long run(); long run(Long arg); }".into(),
                 IMPL=>"package p; class Z implements Api { public long run(){return 0;} public long run(Long arg){return 1;} }".into(),
-                CALLER=>"package p; class Caller { Api api; long test(Long n){api.run(n); return api.run();} }".into(),
+                CALLER=>"package p; class Caller { User user; String lookup(){return user.getName();} Api api; long test(Long n){api.run(n); return api.run();} }".into(),
                 BROKEN=>"class Draft { void open(".into(),
-                _ if u.starts_with("file:///fixture/F")=>self.0.as_str().into(),
+                _ if u.starts_with("file:///fixture/A0")=>self.0.as_str().into(),
                 _=>return Err(Error::Denied),
             })
         }
     }
-    let files = Arc::new(Wide(format!(
-        "class F {{ {} }}",
-        (0..48)
-            .map(|i| format!("int method{i}(){{return {i};}}"))
-            .collect::<String>()
-    )));
+    let files = Arc::new(Wide(
+        format!(
+            "class F {{ {} }}",
+            (0..48)
+                .map(|i| format!("int method{i}(){{return {i};}}"))
+                .collect::<String>()
+        ),
+        AtomicBool::new(false),
+    ));
     let dir = Disk::new();
     let rt = Runtime::open_cached(
         "W",
@@ -1469,4 +1479,21 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         let misses = rt.cache_stats().unwrap().misses - before;
         assert!(misses < 100, "{op} loaded {misses} failed/cold v11 rows");
     }
+
+    let at = files.read(CALLER).unwrap().find("getName").unwrap() as u32;
+    let mut query = request(&h, "definition", 0, at);
+    query.document.as_mut().unwrap().uri = CALLER.into();
+    let page = collect(&p, &h, &query, &c);
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].uri, TYPE);
+    assert_eq!(
+        page.items[0].range.start.character,
+        files.read(TYPE).unwrap().find("name;").unwrap() as u32
+    );
+    files.1.store(true, Ordering::Relaxed);
+    let page = collect(&p, &h, &query, &c);
+    assert!(
+        page.items.is_empty() && !page.complete && page.status != Status::Ok,
+        "{page:?}"
+    );
 }
