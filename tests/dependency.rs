@@ -209,3 +209,23 @@ fn sibling_type_can_mask_an_explicit_package() {
         }
     }
 }
+
+#[test]
+fn a_visible_wildcard_type_can_hide_a_package_prefix() {
+    let caller = "import unused.*; import other.*; class C { static class Box<T> {} lib.Box<String> value; }";
+    let q = json!({"contract":"H1","operation":"typeDefinition","workspaceId":"W","revision":1,"sessionId":"S","requestId":"type","document":{"uri":"file:///w/Caller.java","version":1},"position":{"line":0,"character":caller.find("value").unwrap()}});
+    for (package, hidden) in [("other", true), ("unused", true), ("unrelated", false)] {
+        let p=create_provider("W",1,"file:///w/",&json!({"Caller.java":caller,
+            "lib.java":format!("package {package}; public class lib {{ public static class Box<T> {{}} }}"),
+            "Box.java":"package lib; public class Box<T> {}"
+        })).unwrap();
+        let page = p.query(&q);
+        if hidden {
+            assert_eq!(page["items"], json!([]), "{page}");
+            assert_eq!(page["status"], "partial");
+        } else {
+            assert_eq!(page["items"][0]["uri"], "file:///w/Box.java");
+            assert_eq!(page["status"], "ok");
+        }
+    }
+}
