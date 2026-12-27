@@ -277,9 +277,9 @@ impl JavaProvider {
                         if first.as_deref() == Some(uri) {
                             method = method_filter(r, &unit);
                         } else if uri.ends_with(".java")
-                            && let Some(name) = method.as_deref()
+                            && let Some((name, owner)) = &method
                         {
-                            if let Some(target) = method_target(unit, name, r.operation) {
+                            if let Some(target) = method_target(unit, name, owner, r.operation) {
                                 files.insert(uri.to_owned(), target);
                             }
                             return Ok(());
@@ -400,7 +400,7 @@ impl JavaProvider {
 // The single-name projection is safe only for a direct method query.
 // Keep the source intact for argument types, competing imports and dispatch.
 // Chains, nested arguments, injections and builders require other names.
-fn method_filter(r: &Request, source: &Unit) -> Option<String> {
+fn method_filter(r: &Request, source: &Unit) -> Option<(String, Arc<str>)> {
     let pos = r.position.as_ref()?;
     let (i, hit) = super::site_at(source, pos.line, pos.character as usize)?;
     (hit.kind == "method"
@@ -408,10 +408,10 @@ fn method_filter(r: &Request, source: &Unit) -> Option<String> {
         && !source.chains.contains_key(&i)
         && !source.injections.contains_key(&i)
         && !source.nested.iter().any(|entry| entry.0 == i))
-    .then(|| hit.name.clone())
+    .then(|| (hit.name.clone(), hit.owner.clone()))
 }
 
-fn method_target(mut unit: Unit, name: &str, op: Operation) -> Option<Unit> {
+fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Option<Unit> {
     // Generated accessors need original field indices, boolean alternatives
     // and explicit overrides. Preserve these units without reindexing.
     if op == Operation::Definition && unit.accessors.keys().any(|(_, key, _)| key == name) {
@@ -419,8 +419,12 @@ fn method_target(mut unit: Unit, name: &str, op: Operation) -> Option<Unit> {
     }
     // Site::accepts checks all same-name overloads, including boxing rivals.
     // Keep order and let search decide ownership, visibility and compatibility.
-    unit.sites
-        .retain(|s| s.name == name && (!s.call || op == Operation::References));
+    unit.sites.retain(|s| {
+        s.name == name && (!s.call || op == Operation::References)
+            || op == Operation::References
+                && s.owner.as_ref() == owner
+                && matches!(s.kind, "class" | "interface" | "record" | "enum")
+    });
     let mut target = Unit {
         syntax_gap: unit.syntax_gap,
         sites: unit.sites,

@@ -1303,6 +1303,18 @@ fn production_method_finds_authorized_test_callers_by_reverse_visibility() {
             "<project><groupId>g</groupId><artifactId>unrelated</artifactId></project>",
         ),
         (
+            "file:///fixture/shadow/pom.xml",
+            "<project><groupId>g</groupId><artifactId>shadow</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>",
+        ),
+        (
+            "file:///fixture/shadow/src/test/java/p/Clock.java",
+            "package p; interface Clock { long getTime(); }",
+        ),
+        (
+            "file:///fixture/shadow/src/test/java/p/Local.java",
+            "package p; class Local { Clock clock; long now(){return clock.getTime();} }",
+        ),
+        (
             CLOCK,
             "package p; public interface Clock { long getTime(); long getTime(Long n); }",
         ),
