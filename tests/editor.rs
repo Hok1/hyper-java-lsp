@@ -1657,8 +1657,10 @@ fn package_types_are_not_java_lang_scalars() {
     assert_eq!(report().items.len(), 1);
     rt.apply(&[Change::Edit {
         session: "S".into(),
-        uri: sibling.into(),
-        version: 2,
+        document: Document {
+            uri: sibling.into(),
+            version: 2,
+        },
         text: "package app; class String {} class Long extends String {}".into(),
     }])
     .unwrap();
