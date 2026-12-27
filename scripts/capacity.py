@@ -80,7 +80,10 @@ def restore(obj):
 def tiny(x):
     z=zlib.compressobj(6,zlib.DEFLATED,-15)
     return z.compress(x)+z.flush()
-variants=['deflate','compact','source']
+variants=['compact','unit','structure','framed']
+first_payload={k:0 for k in variants}
+frames=[0]*3
+phase=[0]*3
 db={k:start() for k in variants}
 sizes={k:0 for k in variants}
 ns={k:0 for k in variants}
@@ -105,23 +108,41 @@ for line in proc.stdout:
     def dictionary():
         return list(dict.fromkeys(keys+[uri]+re.findall('[a-zA-Z_$][a-zA-Z_$0-9]*',source.decode())))
     rows+=1
+    parts=[]
+    for idx,section in enumerate(obj):
+        encode,out=codec(keys)
+        encode(section)
+        payload=tiny(out)
+        t=time.perf_counter_ns()
+        decoded=unpack(zlib.decompress(payload,-15),keys)
+        phase[idx]+=time.perf_counter_ns()-t
+        assert section==decoded
+        parts.append(payload)
+        frames[idx]+=len(payload)
     for k in variants:
-        if k=='deflate': data=tiny(buf)
-        else:
-            encode,out=codec(keys if k=='compact' else dictionary())
+        if k=='compact':
+            encode,out=codec(keys)
             encode(obj)
             data=tiny(out)
-        t=time.perf_counter_ns()
-        unpacked=zlib.decompress(data,-15)
-        value=unpacked if k=='deflate' else unpack(unpacked,keys if k=='compact' else dictionary())
-        ns[k]+=time.perf_counter_ns()-t
-        assert (value if k=='deflate' else restore(value))==buf,rows
+            t=time.perf_counter_ns()
+            value=unpack(zlib.decompress(data,-15),keys)
+        elif k=='framed':
+            data=struct.pack('<II',len(parts[0]),len(parts[1]))+b''.join(parts)
+            t=time.perf_counter_ns()
+            l,m=struct.unpack_from('<II',data)
+            value=[unpack(zlib.decompress(chunk,-15),keys) for chunk in (data[8:8+l],data[8+l:8+l+m],data[8+l+m:])]
+        else:
+            data=parts[1 if k=='unit' else 2]
+        if k in ('compact','framed'):
+            ns[k]+=time.perf_counter_ns()-t
+            assert restore(value)==buf
         sizes[k]+=len(data)
         if k not in full:
             try:
                 db[k].execute("INSERT INTO shared_facts_v1 VALUES (?,?,?,?,?,?,?)",(uri,'java',11,'java:tree-sitter-java-0.23.5:null',bytes(32),data,bytes(32)))
                 db[k].commit()
                 counts[k]+=1
+                first_payload[k]+=len(data)
             except sqlite3.OperationalError as err:
                 if err.sqlite_errorcode!=sqlite3.SQLITE_FULL:raise
                 full.add(k)
@@ -130,4 +151,17 @@ assert proc.wait()==0 and rows==11992
 print('TOTAL',rows,total,mx,sqlite3.sqlite_version)
 for k in variants:
     assert counts[k]==db[k].execute('select count(*) from shared_facts_v1').fetchone()[0]
-    print('CODEC',k,'bytes',sizes[k],'roundtrip',rows,'decode_ns',ns[k],'written',counts[k],'db_bytes',8192*db[k].execute('pragma page_count').fetchone()[0])
+    image=db[k].serialize()
+    pages=[image[i:i+8192] for i in range(0,len(image),8192)]
+    inner=[v for v in pages[1:] if v[0] in (2,10)]
+    # Overflow pages start with a 32-bit next page number <=4069.
+    # Account for unused bytes in the last overflow pages via dbstat when available.
+    try:
+        info=db[k].execute("select pagetype,count(*),sum(payload),sum(unused) from dbstat where name='shared_facts_v1' group by pagetype").fetchall()
+    except sqlite3.OperationalError:info='dbstat unavailable'
+    print("PAGES",k,len(pages),len(inner),len(pages)-len(inner)-1,first_payload[k],info)
+    ns['unit']=phase[1]
+    ns['structure']=phase[2]
+    print('CODEC' ,k,'bytes',sizes[k],'roundtrip',rows,'decode_ns',ns[k],'written',counts[k],'db_bytes',8192*db[k].execute('pragma page_count').fetchone()[0])
+
+print("SECTIONS",frames,phase)
