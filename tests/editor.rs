@@ -1622,7 +1622,7 @@ fn generic_argument_across_files() {
 
 #[test]
 fn package_types_are_not_java_lang_scalars() {
-    let src = "package app; import lib.Api; class Caller { Api<String> text; Api<java.lang.String> explicit; void f(Long id, java.lang.Long num){ text.put(id); explicit.put(num); } }";
+    let src = "package app; import lib.Api; class Caller { Api<String> text; Api<java.lang.String> explicit; Api<Integer> ids; void f(Long id, java.lang.Long num){ text.put(id); explicit.put(num); ids.put(\"x\"); } }";
     let api = "package lib; public interface Api<T> { void put(T value); }";
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
@@ -1654,7 +1654,7 @@ fn package_types_are_not_java_lang_scalars() {
         "package other; class String {} class Long extends String {}",
     )])
     .unwrap();
-    assert_eq!(report().items.len(), 2);
+    assert_eq!(report().items.len(), 3);
     rt.apply(&[Change::Edit {
         session: "S".into(),
         document: Document {
@@ -1667,7 +1667,7 @@ fn package_types_are_not_java_lang_scalars() {
     let page = report();
     assert_eq!(page.status, Status::Partial);
     assert!(
-        matches!(&page.items[..], [Entry::Diagnostic {location, ..}] if location.range.start == position(src,src.rfind("put").unwrap()).unwrap()),
+        matches!(&page.items[..], [Entry::Diagnostic {location, ..}, Entry::Diagnostic {location: literal, message, ..}] if location.range.start == position(src,src.find("put(num)").unwrap()).unwrap() && literal.range.start == position(src,src.rfind("put").unwrap()).unwrap() && message == "Expected Integer, received String"),
         "legal widening conversion: {:?}",
         page.items
     );
@@ -1676,5 +1676,5 @@ fn package_types_are_not_java_lang_scalars() {
         uri: sibling.into(),
     }])
     .unwrap();
-    assert_eq!(report().items.len(), 2);
+    assert_eq!(report().items.len(), 3);
 }
