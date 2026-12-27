@@ -324,7 +324,7 @@ impl Shared {
             Ok(crate::java::from_tree(tree, text))
         })
     }
-    // Each scanned v11 Unit is a lower bound on its uncompressed row size.
+    // SQLite stores the whole v11 payload, including routes and declarations.
     // After a single direct method scan exceeds the entire persistent store,
     // avoid constructing and trying to publish more full v11 blobs. Still
     // authorize and parse each document, including its syntax error state.
@@ -337,17 +337,17 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        if method.bytes <= self.store_limit || self.working_bytes < 65536 {
+        if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
             // Use full encoded row bytes as a scheduling hint, not a memory cap:
             // one-shot reads still authorize, hash and validate every row.
             // Memory-only sessions need joint reads for their only cache.
-            let section = if self.store_limit != u64::MAX && method.row_bytes >= self.working_bytes
-            {
-                Section::Scan
-            } else {
-                Section::Unit
-            };
+            let section =
+                if self.store_limit != u64::MAX && method.row_bytes >= self.working_bytes as u64 {
+                    Section::Scan
+                } else {
+                    Section::Unit
+                };
             return self.read_with(
                 uri,
                 c,
@@ -355,8 +355,7 @@ impl Shared {
                 (h, &r.session_id),
                 |tree, text| Ok(crate::java::from_tree(tree, text)),
                 |bytes, row_len| {
-                    method.row_bytes = method.row_bytes.saturating_add(row_len);
-                    method.bytes = method.bytes.saturating_add(bytes.len() as u64);
+                    method.row_bytes = method.row_bytes.saturating_add(row_len as u64);
                     serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
                 },
             );

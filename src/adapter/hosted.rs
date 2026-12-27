@@ -409,15 +409,17 @@ struct MethodScan {
     name: String,
     owner: Arc<str>,
     zero_arg: bool,
-    bytes: u64,
-    row_bytes: usize,
+    row_bytes: u64,
 }
 impl MethodScan {
     fn may_contribute(&self, text: &str, op: Operation) -> bool {
         // Direct method names are read verbatim from the tree. Preserve
         // annotation-generated accessors, test-source owner shadowing and
         // every parent edge, including intermediaries with no matching name.
-        if text.contains(&self.name) || text.contains('@') || text.contains(r"\u") {
+        // java::from_tree only synthesizes accessors from lombok.* imports
+        // or qualified annotations. Keep any Lombok spelling conservatively,
+        // without treating Javadoc tags and @Override as code generators.
+        if text.contains(&self.name) || text.contains("lombok") || text.contains(r"\u") {
             return true;
         }
         match op {
@@ -443,7 +445,6 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
         owner: hit.owner.clone(),
         zero_arg: hit.args.is_empty(),
         row_bytes: 0,
-        bytes: 0,
     })
 }
 
@@ -822,6 +823,43 @@ mod projection_tests {
     const API: &str = "file:///fixture/M.java";
     const CALLER: &str = "file:///fixture/Z.java";
     const IMPL: &str = "file:///fixture/A.java";
+    #[test]
+    fn direct_method_projection_distinguishes_javadoc_from_generated_methods() {
+        let scan = MethodScan {
+            name: "getTime".into(),
+            owner: "p.Clock".into(),
+            zero_arg: true,
+            row_bytes: 0,
+        };
+        let unrelated = "/** @return duration */ @Deprecated class D { @Override public String toString(){return \"d\";} }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .unwrap();
+        for (source, expected) in [
+            (unrelated, false),
+            (
+                "import lombok.Getter; @Getter class Clock {long time;}",
+                true,
+            ),
+            ("@lombok.Data class Clock {long time;}", true),
+            ("@Deprecated class Clock {long getTime(){return 0;}}", true),
+        ] {
+            let unit = parse(&mut parser, source);
+            assert!(!unit.syntax_gap);
+            assert_eq!(
+                method_target(unit, &scan.name, &scan.owner, Operation::Definition).is_some(),
+                expected
+            );
+            assert_eq!(scan.may_contribute(source, Operation::Definition), expected);
+        }
+        assert!(!scan.may_contribute(unrelated, Operation::References));
+        assert!(scan.may_contribute(
+            "package p; @Deprecated interface Clock {}",
+            Operation::References
+        ));
+        assert!(scan.may_contribute(unrelated, Operation::Implementation));
+    }
     struct Project;
     impl WorkspaceFiles for Project {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
