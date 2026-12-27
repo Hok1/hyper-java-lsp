@@ -1211,7 +1211,12 @@ fn indent(
             if child.child_count() > 0 {
                 stack.push((child, inner));
             }
-            if !body || child.kind() == "{" {
+            // The enum declaration list begins at the semicolon and already
+            // inherits the enum body's depth. Visit its children at that
+            // depth, without also editing the wrapper's first token.
+            if (!body && node.kind() != "enum_body_declarations")
+                || matches!(child.kind(), "{" | "enum_body_declarations")
+            {
                 continue;
             }
             let at = child.start_position();
