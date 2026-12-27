@@ -2119,6 +2119,7 @@ fn imported_package_head_cannot_prove_generic_owner() {
     for caller in [
         "import other.lib; class C { static class CommonResult<T> {} lib.CommonResult<String> value; }",
         "import other.lib; class C { lib.CommonResult<String> value; }",
+        "import static other.Types.lib; class C { lib.CommonResult<String> value; }",
         "class C<lib> { lib.CommonResult<String> value; }",
     ] {
         let page = return_type_target(
