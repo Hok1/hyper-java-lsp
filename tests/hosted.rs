@@ -558,3 +558,40 @@ fn deep_return() {
 fn expanding_cycle_cannot_prove_return_type() {
     assert!(overrides("import java.util.List; class Loop<T> extends Loop<List<T>> {} interface Api { Loop<List<Long>> make(); } class Bad implements Api {public Loop<Long> make(){return null;}}").is_empty());
 }
+
+#[test]
+fn long_owner_preserves_nested_overloads_across_pages() {
+    let name = "A".repeat(4100);
+    let other = format!("{name}B");
+    let text = format!(
+        "class {name} {{ class Inner {{ void run(Long a) {{}} void run(String b) {{}} }} }} class {other} {{}}"
+    );
+    let base = [(doc("Large").uri, Arc::from(text))].into_iter().collect();
+    let p = JavaProvider::new(
+        "W",
+        Arc::new(MemoryHost::new("file:///fixture/", 4000000, 7, base)),
+    );
+    let h = p.attach("W", serde_json::Value::Null, 4000000).unwrap();
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let c = Cancellation::default();
+    let q = v.query("s", doc("Large"), None, 2);
+    let first = v.structure(&q, &c);
+    assert_eq!(first.items.len(), 2);
+    assert_eq!(first.items[0].name, name);
+    assert_eq!(
+        first.items[1].parent_id.as_ref(),
+        Some(&first.items[0].symbol_id)
+    );
+    let methods = v.structure(&first.next_query("m").unwrap(), &c);
+    assert_eq!(methods.items.len(), 2);
+    for (item, signature) in methods.items.iter().zip(["run(Long)", "run(String)"]) {
+        assert_eq!(item.parent_id.as_ref(), Some(&first.items[1].symbol_id));
+        assert_eq!(item.signature.as_deref(), Some(signature));
+    }
+    assert_ne!(methods.items[0].symbol_id, methods.items[1].symbol_id);
+    let last = v.structure(&methods.next_query("end").unwrap(), &c);
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].name, other);
+    assert_ne!(last.items[0].symbol_id, first.items[0].symbol_id);
+    assert!(last.next_query("none").is_none());
+}
