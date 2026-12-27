@@ -394,8 +394,13 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
         assert_eq!(rt.cache_stats().unwrap().writes, 2);
     }
     assert!(matches!(open(&dir, RIGHT), Err(Error::Denied)));
-    let check = |rt: &Runtime, java: &JavaFacts, id: &str, uri: &str, version, expected: &str| {
-        let p = java.provider(rt.session(id).unwrap());
+    let check = |session: &Arc<hyper_lsp_core::shared::Session>,
+                 java: &JavaFacts,
+                 id: &str,
+                 uri: &str,
+                 version,
+                 expected: &str| {
+        let p = java.provider(session.clone());
         let h = p.attach("W", Value::Null, 4_000_000).unwrap();
         let epoch = || h.revision();
         let hosted = Hosted::new(&h, id, &epoch, Some(&p));
@@ -424,10 +429,10 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
         assert_eq!(rt.cache_stats().unwrap().hits, 0);
         rt.apply(&files()).unwrap();
         assert_eq!(java.parses(), 0);
-        check(&rt, &java, "clean", &api, 1, "run(Long)");
+        check(&clean, &java, "clean", &api, 1, "run(Long)");
         assert_eq!(java.parses(), usize::from(cold));
         assert_eq!(rt.cache_stats().unwrap().writes, u64::from(cold));
-        check(&rt, &java, "clean", &late, 1, "load()");
+        check(&clean, &java, "clean", &late, 1, "load()");
         assert_eq!(java.parses(), if cold { 2 } else { 0 });
         assert_eq!(rt.cache_stats().unwrap().hits, if cold { 0 } else { 2 });
         if cold {
@@ -444,9 +449,9 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
                 }])
                 .unwrap();
             }
-            check(&rt, &java, "A", &api, 2, "run(String)");
-            check(&rt, &java, "B", &api, 2, "run(Integer)");
-            check(&rt, &java, "clean", &api, 1, "run(Long)");
+            check(&sessions[0], &java, "A", &api, 2, "run(String)");
+            check(&sessions[1], &java, "B", &api, 2, "run(Integer)");
+            check(&clean, &java, "clean", &api, 1, "run(Long)");
             assert_eq!(java.parses(), 4);
             assert_eq!(rt.cache_stats().unwrap().writes, 2);
             let sibling = Cache::new();
@@ -455,7 +460,14 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
             right
                 .apply(&[saved(&other, "interface Api {void run(Boolean x);}")])
                 .unwrap();
-            check(&right, &right_java, "clean", &other, 1, "run(Boolean)");
+            check(
+                &right.session("clean").unwrap(),
+                &right_java,
+                "clean",
+                &other,
+                1,
+                "run(Boolean)",
+            );
             assert!(matches!(
                 clean.view(java.analysis(), &other),
                 Err(Error::Denied)
