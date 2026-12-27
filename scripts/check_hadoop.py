@@ -74,13 +74,19 @@ def verify(log):
 
     if not 0 < cold["disk"] <= 100_000_000 // 3:
         raise ValueError("persistence regression or disk overflow")
+    pending = set()
     pages = []
     for line in lines:
         if line.startswith("ENDPOINT "):
             op = line.split()[1]
+            pending.add(op)
             seen[op] = seen.get(op, 0) + 1
         if re.match(r"MIX hadoop (definition|implementation|references) ", line):
-            pages.append((line, seen.get(line.split()[2], 0)))
+            op = line.split()[2]
+            if pending != {op}:
+                raise ValueError(f"interleaved or empty page for {op}")
+            pending.clear()
+            pages.append((line, seen[op]))
     expected = [("definition", 1), ("implementation", 3),
                 ("references", 200), ("references", 400), ("references", 455)]
     measurements = []

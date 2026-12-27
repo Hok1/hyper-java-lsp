@@ -19,6 +19,14 @@ class Receipt(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("\n".join(lines))
 
+    def test_interleaved_operations(self):
+        lines = LOG.splitlines()
+        at = next(i for i, line in enumerate(lines) if "MIX hadoop definition status=" in line)
+        next_op = next(i for i, line in enumerate(lines) if "ENDPOINT implementation " in line)
+        lines.insert(next_op, lines.pop(at))
+        with self.assertRaises(ValueError):
+            verify("\n".join(lines))
+
     def test_wrong_phase_order(self):
         lines = LOG.splitlines()
         cold = next(i for i, line in enumerate(lines) if "MIX hadoop cold " in line)
