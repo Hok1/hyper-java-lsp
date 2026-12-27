@@ -964,3 +964,62 @@ fn structure_pages_use_one_authorized_fact_read_beside_delivery_checks() {
     .unwrap();
     assert_eq!(v.structure(&next, &c).status, Status::Stale);
 }
+
+#[test]
+fn project_diagnostics_do_not_rescan_every_target_for_call_free_files() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry, Scope};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    const Y: &str = "file:///fixture/Y.java";
+    const Z: &str = "file:///fixture/Z.java";
+    struct Project(AtomicUsize);
+    impl WorkspaceFiles for Project {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            for i in 0..64 {
+                f(&format!("file:///fixture/F{i:02}.java"))?;
+            }
+            f(Y)?;
+            f(Z)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            self.0.fetch_add(1, Relaxed);
+            match uri {
+                API => Ok("interface Api { void run(Boolean id); }".into()),
+                Y => Ok("class Y { Api api; void go(Integer id){ api.run(id); } }".into()),
+                Z => Ok("class Z { Api api; void go(Integer id){ api.run(id); } }".into()),
+                u if u.starts_with("file:///fixture/F") => Ok(format!(
+                    "class {} {{}}",
+                    u.rsplit_once('/').unwrap().1.trim_end_matches(".java")
+                )
+                .into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let files = Arc::new(Project(AtomicUsize::new(0)));
+    let p = facts.provider_with_files(rt.session("S").unwrap(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let mut next = Some(e.query("project", None, Action::Diagnostics(Scope::Project), 1));
+    let mut reads = Vec::new();
+    for expected in [Y, Z] {
+        let page = e.run(next.take().unwrap(), &c);
+        assert_eq!(page.status, Status::Partial);
+        assert!(!page.complete);
+        assert!(
+            matches!(&page.items[..],[Entry::Diagnostic{location,rule,related,..}] if location.document.uri==expected && rule=="java.argument.type" && related[0].document.uri==API)
+        );
+        next = page.next;
+        reads.push(files.0.swap(0, Relaxed));
+    }
+    assert!(next.is_none());
+    // One source + facts pass, two caller lookups and room for delivery guards.
+    assert!(
+        reads.iter().all(|&n| n <= 6 * 67),
+        "read callbacks per page: {reads:?}"
+    );
+}
