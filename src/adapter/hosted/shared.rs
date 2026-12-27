@@ -41,6 +41,7 @@ impl Count<'_> {
 /// Install once per authorized runtime. Registration is separate from session attachment.
 pub struct JavaFacts {
     working_bytes: usize,
+    store_limit: u64,
     analysis: Analysis,
     parses: Arc<AtomicUsize>,
 }
@@ -124,7 +125,18 @@ impl JavaFacts {
             drop(unit);
             serde_json::to_writer(out, &file).map_err(|_| Error::Invalid)
         })?;
+        // Capacity is a scheduling hint only. No runtime or source is retained.
+        #[cfg(all(windows, feature = "persistent"))]
+        let store_limit = rt
+            .cache_stats()
+            .ok()
+            .map(|s| s.database_limit)
+            .filter(|&n| n > 0)
+            .unwrap_or(u64::MAX);
+        #[cfg(not(all(windows, feature = "persistent")))]
+        let store_limit = u64::MAX;
         Ok(Self {
+            store_limit,
             analysis,
             parses,
             working_bytes,
@@ -151,6 +163,7 @@ impl JavaFacts {
         let mut p = JavaProvider::new(&session.handle().workspace, session.clone());
         p.shared = Some(Shared {
             working_bytes: self.working_bytes,
+            store_limit: self.store_limit,
             parses: self.parses.clone(),
             generation: super::generation(),
             session,
@@ -160,6 +173,7 @@ impl JavaFacts {
     }
 }
 pub(super) struct Shared {
+    store_limit: u64,
     working_bytes: usize,
     parses: Arc<AtomicUsize>,
     pub(super) generation: u64,
@@ -309,6 +323,59 @@ impl Shared {
         self.read(uri, c, Section::Unit, (h, id), |tree, text| {
             Ok(crate::java::from_tree(tree, text))
         })
+    }
+    // Each scanned v11 Unit is a lower bound on its uncompressed row size.
+    // After a single direct method scan exceeds the entire persistent store,
+    // avoid constructing and trying to publish more full v11 blobs. Still
+    // authorize and parse each document, including its syntax error state.
+    pub(super) fn method_unit(
+        &self,
+        h: &Handle,
+        r: &hyper_lsp_core::Request,
+        uri: &str,
+        c: &Cancellation,
+        method: &mut super::MethodScan,
+        parser: &mut tree_sitter::Parser,
+    ) -> Result<Unit> {
+        if method.bytes <= self.store_limit {
+            return self.read_with(
+                uri,
+                c,
+                Section::Unit,
+                (h, &r.session_id),
+                |tree, text| Ok(crate::java::from_tree(tree, text)),
+                |bytes| {
+                    method.bytes = method.bytes.saturating_add(bytes.len() as u64);
+                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
+                },
+            );
+        }
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let _work = h.reserve(self.working_bytes)?;
+        let snap = h.read(&r.session_id, uri)?;
+        let _source = h.reserve(snap.text.len())?;
+        if snap.revision != r.revision {
+            return Err(Error::Stale);
+        }
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        let tree = parser
+            .parse(snap.text.as_bytes(), None)
+            .ok_or(Error::Unavailable)?;
+        let unit = if tree.root_node().has_error() || method.may_contribute(&snap.text, r.operation)
+        {
+            crate::java::from_tree(&tree, &snap.text)
+        } else {
+            Unit::default()
+        };
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if h.revision() != r.revision {
+            return Err(Error::Stale);
+        }
+        Ok(unit)
     }
     pub(super) fn declarations(
         &self,
