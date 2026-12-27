@@ -805,9 +805,23 @@ impl Provider {
             // applied arguments intact for overload resolution and other queries.
             let typed = r["operation"] == "typeDefinition";
             let declared_owner = if typed {
-                source
-                    .type_at(index)
-                    .and_then(|ty| crate::java::applied(ty).map(|(owner, _)| owner))
+                source.type_at(index).and_then(|ty| {
+                    let (owner, args) = crate::java::applied(ty)?;
+                    // Normalized types don't retain whether the outer name was
+                    // written explicitly or imported. A source-local namesake
+                    // can shadow that import, even when the dependency is granted.
+                    if !args.is_empty() {
+                        let short = owner.rsplit('.').next()?;
+                        if source.sites.iter().any(|site| {
+                            matches!(site.kind, "class" | "interface" | "enum" | "record")
+                                && site.name == short
+                                && site.owner.as_ref() != owner
+                        }) {
+                            return None;
+                        }
+                    }
+                    Some(owner)
+                })
             } else {
                 None
             };
