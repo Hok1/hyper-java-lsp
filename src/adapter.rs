@@ -804,6 +804,7 @@ impl Provider {
             // Type navigation targets the declaration of the outer type. Keep
             // applied arguments intact for overload resolution and other queries.
             let typed = r["operation"] == "typeDefinition";
+            let mut package_shadow = None;
             let declared_owner = if typed {
                 source.type_at(index).and_then(|ty| {
                     let (owner, args) = crate::java::applied(ty)?;
@@ -812,7 +813,14 @@ impl Provider {
                     if !args.is_empty() {
                         let scoped = &source.qualified_generic_sites;
                         let shadowable = match scoped.binary_search_by_key(&index, |&(i, _)| i) {
-                            Ok(i) if scoped[i].1 => owner.split('.').next()?,
+                            Ok(i) if scoped[i].1 => {
+                                let head = owner.split('.').next()?;
+                                let (top, _) = source.top_level.first()?;
+                                let package =
+                                    source.sites[*top].owner.rsplit_once('.').map(|(p, _)| p);
+                                package_shadow = Some((package, head));
+                                head
+                            }
                             Ok(_) => return None,
                             Err(_) => owner.rsplit('.').next()?,
                         };
@@ -856,6 +864,21 @@ impl Provider {
                         .contains("/src/test/")
                 {
                     continue;
+                }
+                // A visible same-package class can mask a package prefix.
+                // Reject even if the candidate was visited earlier in this pass.
+                if let Some((package, head)) = package_shadow
+                    && f.top_level.iter().any(|&(i, _)| {
+                        let ty = &f.sites[i];
+                        ty.name == head && ty.owner.rsplit_once('.').map(|(p, _)| p) == package
+                    })
+                {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    let mut page = stop("partial");
+                    page["reason"] = json!("A visible type shadows the package qualifier");
+                    return page;
                 }
                 if r["operation"] == "references"
                     && matches!(hit.kind, "type" | "class" | "interface" | "enum" | "record")
