@@ -101,7 +101,11 @@ impl Route {
     }
 
     fn confidence(&self) -> hyper_lsp_core::Confidence {
-        if self.dynamic || self.method == "ANY" || self.path.contains("${") {
+        if self.dynamic
+            || self.method == "ANY"
+            || self.path.contains("${")
+            || self.path.contains("#{")
+        {
             hyper_lsp_core::Confidence::Inferred
         } else {
             hyper_lsp_core::Confidence::Exact
