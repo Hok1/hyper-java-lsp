@@ -1458,18 +1458,14 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         AtomicBool::new(false),
     ));
     let dir = Disk::new();
-    let rt = Runtime::open_cached(
-        "W",
-        "file:///fixture/",
-        Arc::new(Budget::new(16_000_000)),
-        &dir.0,
-        1_500_000,
-    )
-    .unwrap();
-    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let budget = Arc::new(Budget::new(16_000_000));
+    let rt =
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &dir.0, 1_500_000).unwrap();
+    let java = JavaFacts::install(&rt, 65_536).unwrap();
     let p = java.provider_with_files(rt.session("S").unwrap(), files.clone());
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let c = Cancellation::default();
+    let initial = budget.in_use();
     for (op, src, dst) in [
         ("references", API, CALLER),
         ("definition", CALLER, API),
@@ -1494,6 +1490,19 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         let misses = rt.cache_stats().unwrap().misses - before;
         assert!(misses < 100, "{op} loaded {misses} failed/cold v11 rows");
     }
+
+    // After the first pass, durable hits should not promote the entire
+    // SQLite prefix to long-lived memory. Include slot metadata in this check.
+    let retained = budget.in_use() - initial;
+    eprintln!(
+        "saturated retained={retained} disk={} parses={}",
+        rt.cache_stats().unwrap().database_bytes,
+        java.parses()
+    );
+    assert!(
+        retained < 200_000,
+        "saturated scan retained {retained} bytes"
+    );
 
     let at = files.read(CALLER).unwrap().find("getName").unwrap() as u32;
     let mut query = request(&h, "definition", 0, at);
