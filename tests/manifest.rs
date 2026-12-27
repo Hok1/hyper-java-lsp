@@ -62,9 +62,8 @@ fn nonresident_interface_arrows() {
 fn manifest_h1_reverse_queries() {
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let session = rt.session("S").unwrap();
-    let p = JavaFacts::install(&rt, 4_000_000)
-        .unwrap()
-        .provider_with_files(session.clone(), Arc::new(Files));
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(session.clone(), Arc::new(Files));
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let c = Cancellation::default();
     for op in ["implementation", "references"] {
@@ -81,6 +80,10 @@ fn manifest_h1_reverse_queries() {
             let second = collect(&p, &h, &next, &c);
             assert_ne!(second.items[0].range, page.items[0].range);
             assert!(second.next_cursor.is_none());
+            // One implementation lookup and two reference pages share the
+            // verified base facts even though no saved source stays resident.
+            assert!(session.handle().list().is_empty());
+            assert_eq!(java.parses(), 516);
             rt.apply(&[Change::Saved {
                 uri: API.into(),
                 text: "interface Api {}".into(),
