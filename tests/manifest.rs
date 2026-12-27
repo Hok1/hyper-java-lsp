@@ -148,6 +148,35 @@ fn warm_manifest_rechecks_grant_and_current_bytes() {
 }
 
 #[test]
+fn workspace_scan_does_not_fill_the_shared_budget() {
+    let budget = Arc::new(Budget::new(16_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let initial = budget.in_use();
+    let mut r: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","workspaceId":"W","sessionId":"S","revision":h.revision(),
+        "operation":"workspaceSymbol","query":"RuN","limit":1,"requestId":"symbols"
+    }))
+    .unwrap();
+    let c = Cancellation::default();
+    let first = collect(&p, &h, &r, &c);
+    assert_eq!(first.status, Status::Ok);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, API);
+    r.cursor = first.next_cursor;
+    assert!(r.cursor.is_some());
+    let last = collect(&p, &h, &r, &c);
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].uri, IMPL);
+    assert!(last.complete && last.next_cursor.is_none());
+    r.query = Some("other".into());
+    assert_eq!(collect(&p, &h, &r, &c).status, Status::Stale);
+    assert_eq!(budget.in_use(), initial);
+}
+
+#[test]
 fn editor_sees_nonresident_signature() {
     use hyper_lsp_core::editor::*;
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
