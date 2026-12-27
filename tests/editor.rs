@@ -2405,4 +2405,34 @@ fn chained_generic_receiver_does_not_offer_factory_overloads() {
         assert_eq!(page.status, Status::Partial);
         assert!(page.items.is_empty());
     }
+
+    let edit = |uri: &str, version, text: String| Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: uri.into(),
+            version,
+        },
+        text: text.into(),
+    };
+    rt.apply(&[
+        edit(API,3,gateway.replace("Box<Long> box()", "Box box() []")),
+        edit(target,2,"package repo; public class Box { private void find(Long x){} public void find(Object x){} }".into())
+    ]).unwrap();
+    for page in [hover(), help(), complete()] {
+        assert_eq!(page.status, Status::Partial);
+        assert!(
+            page.items.is_empty(),
+            "array is not its element: {:?}",
+            page.items
+        );
+    }
+    rt.apply(&[edit(API, 4, gateway.replace("Box<Long>", "Box"))])
+        .unwrap();
+    assert!(hover().items.is_empty());
+    assert!(
+        matches!(&help().items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["find(Object)"])
+    );
+    let public = complete();
+    assert!(matches!(&public.items[..],[Entry::Completion{label,..}] if label=="find(Object)"));
+    assert!(public.next.is_none());
 }
