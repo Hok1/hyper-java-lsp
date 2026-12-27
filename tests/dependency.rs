@@ -151,3 +151,19 @@ fn applied_type_prefers_local_and_never_promotes_an_external_entry() {
         Err(Error::Denied)
     ));
 }
+
+#[test]
+fn authorized_generic_import_does_not_override_a_nested_type() {
+    let caller = "import lib.Box; class C { static class Box<T> {} Box<String> value; }";
+    let p = create_provider("W", 1, "file:///w/", &json!({"Caller.java":caller})).unwrap();
+    let uri = "jar:file:///synthetic/lib.jar!/lib/Box.java";
+    let grant = MemoryHost::new("file:///w/", 65536, 1, BTreeMap::new()).with_dependencies(
+        BTreeMap::from([(uri.into(), "package lib; public class Box<T> {}".into())]),
+    );
+    let q = json!({"contract":"H1","operation":"typeDefinition","workspaceId":"W","revision":1,"sessionId":"S","requestId":"type","document":{"uri":"file:///w/Caller.java","version":1},"position":{"line":0,"character":caller.find("value").unwrap()}});
+    let page = p
+        .query_with_dependency(&q, &grant, uri, &Cancellation::default(), 4096)
+        .unwrap();
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["items"], json!([]));
+}

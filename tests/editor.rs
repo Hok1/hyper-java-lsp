@@ -2070,3 +2070,16 @@ fn mall_brand_generic_return_type() {
         );
     }
 }
+
+#[test]
+fn nested_type_blocks_a_competing_generic_import() {
+    let caller = "package app; import lib.CommonResult; class C { static class CommonResult<T> {} CommonResult<String> result; }";
+    let page = return_type_target(
+        caller,
+        "package lib; public class CommonResult<T> {}",
+        0,
+        "result;",
+    );
+    assert!(page.items.is_empty(), "{page:?}");
+    assert_eq!(page.status, Status::Partial);
+}
