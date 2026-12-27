@@ -1735,7 +1735,17 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     let page = collect(&pa, &ha, &req, &c);
     assert_eq!(page.items.len(), 1, "{page:?}");
     assert_eq!(page.items[0].uri, API);
+    assert_eq!(page.status, Status::Ok);
+    assert!(page.complete);
+    assert_eq!(page.items[0].confidence, Confidence::Exact);
+    let name = "selectUserById";
+    let offset = api.find("selectUserById(Long userId)").unwrap();
     assert_eq!(page.items[0].range.start.line, declaration);
+    assert_eq!(page.items[0].range.start, position(api, offset).unwrap());
+    assert_eq!(
+        page.items[0].range.end,
+        position(api, offset + name.len()).unwrap()
+    );
     assert!(page.next_cursor.is_none());
     let query = |action| a.run(a.query("file", Some(doc(USE, 1)), action, 20), &c);
     let diagnostics = || {
@@ -1781,10 +1791,10 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
         members.items
     );
     let check = |expected: &[u32]| {
-        let page = diagnostics();
+        let mut page = diagnostics();
         assert_eq!(page.status, Status::Partial);
         let mut items = page.items.clone();
-        let mut next = page.next.clone();
+        let mut next = page.next.take();
         while let Some(q) = next {
             assert!(items.len() < expected.len());
             let more = a.run(q, &c);
