@@ -1904,6 +1904,27 @@ fn import_keeps_existing_simple_type_bindings() {
         choose_type(src, api, "Str", "custom.String"),
         src.replace("Str next", "custom.String next")
     );
+    for (caller, short, full) in [
+        (
+            "package app; class Caller { Object x = String.valueOf(1); Str next; }",
+            "Str",
+            "custom.String",
+        ),
+        (
+            "package app; class Caller { @Override public String toString(){return null;} Ove next; }",
+            "Ove",
+            "custom.Override",
+        ),
+    ] {
+        let decl = format!(
+            "package custom; public class {} {{}}",
+            full.rsplit('.').next().unwrap()
+        );
+        assert_eq!(
+            choose_type(caller, &decl, short, full),
+            caller.replace(&format!("{short} next"), &format!("{full} next"))
+        );
+    }
     let imported = "package app; import custom.String; class Caller { String original; Str next; }";
     assert_eq!(
         choose_type(imported, api, "Str", "custom.String"),
