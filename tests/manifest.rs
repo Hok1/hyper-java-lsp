@@ -177,6 +177,47 @@ fn workspace_scan_does_not_fill_the_shared_budget() {
 }
 
 #[test]
+fn workspace_page_checks_files_past_the_last_visible_match() {
+    struct Tail(bool);
+    impl WorkspaceFiles for Tail {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(IMPL)?;
+            f(API)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            if uri == IMPL {
+                if self.0 {
+                    return Err(Error::Denied);
+                }
+                return Ok("class Z { void broken(".into());
+            }
+            Files.read(uri)
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    let run = |deny| {
+        let p = java.provider_with_files(session.clone(), Arc::new(Tail(deny)));
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let r = serde_json::from_value(serde_json::json!({
+            "contract":"H1","workspaceId":"W","sessionId":"S","revision":h.revision(),
+            "operation":"workspaceSymbol","query":"run","limit":1,"requestId":"tail"
+        }))
+        .unwrap();
+        collect(&p, &h, &r, &Cancellation::default())
+    };
+    let partial = run(false);
+    assert_eq!(partial.status, Status::Partial);
+    assert!(!partial.complete && partial.reason.is_some());
+    assert_eq!(partial.items.len(), 1);
+    assert_eq!(partial.items[0].uri, API);
+    let denied = run(true);
+    assert!(!matches!(denied.status, Status::Ok | Status::Partial));
+    assert!(denied.items.is_empty() && !denied.complete);
+}
+
+#[test]
 fn editor_sees_nonresident_signature() {
     use hyper_lsp_core::editor::*;
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
