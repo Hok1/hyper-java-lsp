@@ -964,3 +964,264 @@ fn structure_pages_use_one_authorized_fact_read_beside_delivery_checks() {
     .unwrap();
     assert_eq!(v.structure(&next, &c).status, Status::Stale);
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn page_cost() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        time::Instant,
+    };
+    struct Input(
+        Vec<(&'static str, Arc<str>)>,
+        AtomicUsize,
+        AtomicUsize,
+        bool,
+        AtomicUsize,
+    );
+    impl WorkspaceFiles for Input {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            self.2.fetch_add(1, Relaxed);
+            for (u, _) in &self.0 {
+                f(u)?;
+            }
+            Ok(())
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            if u != API {
+                self.4.fetch_add(1, Relaxed);
+            }
+            self.1.fetch_add(1, Relaxed);
+            self.0
+                .iter()
+                .find(|(v, _)| *v == u)
+                .map(|(_, s)| {
+                    if self.3 {
+                        Arc::from(s.as_ref())
+                    } else {
+                        s.clone()
+                    }
+                })
+                .ok_or(Error::Denied)
+        }
+    }
+    let mode = std::env::var("PROBE").unwrap();
+    let refs = true;
+    let input = Arc::new(Input(
+        if refs {
+            let caller = |name: &str| {
+                format!(
+                    "class {name} {{Api api; void f(Long id){{\n{} }} }}",
+                    "api.run(id);\n".repeat(5003)
+                )
+            };
+            vec![
+                ("file:///fixture/A.java", caller("A").into()),
+                (API, Files.read(API).unwrap()),
+                ("file:///fixture/B.java", caller("B").into()),
+            ]
+        } else {
+            let mut text = String::from("class Api {\n");
+            for i in 1..=10005 {
+                text.push_str(&format!("void f{i}(){{}}\n"));
+            }
+            text.push('}');
+            vec![(API, text.into())]
+        },
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        mode.ends_with("copy"),
+        AtomicUsize::new(0),
+    ));
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(64_000_000));
+    let rt =
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 64_000_000).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), input.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    for run in 0..3 {
+        let mut q = v.query(
+            "q",
+            Document {
+                uri: API.into(),
+                version: 1,
+            },
+            None,
+            200,
+        );
+        let mut r = request(&h, "references", 0, 20);
+        r.limit = Some(200);
+        let mut times = vec![];
+        let mut count = 0;
+        let before = java.parses();
+        let start = Instant::now();
+        for idx in 0..51 {
+            let t = Instant::now();
+            if refs {
+                let page = if mode.starts_with("direct") {
+                    let mut reply = None;
+                    p.query(&h, &r, &c, &mut |v| {
+                        assert!(reply.is_none());
+                        reply = Some(v)
+                    });
+                    reply.unwrap()
+                } else {
+                    collect(&p, &h, &r, &c)
+                };
+                times.push(t.elapsed().as_micros());
+                assert_eq!(page.status, Status::Ok);
+                for it in page.items {
+                    assert_eq!(it.range.start.line, count % 5003 + 1);
+                    assert_eq!(it.range.start.character, 4);
+                    assert_eq!(it.range.end.character, 7);
+                    assert_eq!(
+                        it.uri,
+                        if count < 5003 {
+                            "file:///fixture/A.java"
+                        } else {
+                            "file:///fixture/B.java"
+                        }
+                    );
+                    count += 1;
+                }
+                r.cursor = page.next_cursor;
+                assert_eq!(idx < 50, r.cursor.is_some());
+            } else {
+                let page = v.structure(&q, &c);
+                times.push(t.elapsed().as_micros());
+                assert_eq!(page.status, Status::Ok);
+                for it in &page.items {
+                    assert_eq!(it.selection.start.line, count);
+                    count += 1;
+                }
+                if idx < 50 {
+                    q = page.next_query("more").unwrap()
+                } else {
+                    assert!(page.next_query("tail").is_none());
+                }
+            }
+        }
+        assert_eq!(count, 10006);
+        let all = start.elapsed().as_micros();
+        let first = times[0];
+        times.sort();
+        let delivery = input.4.swap(0, Relaxed) - 102;
+        println!(
+            "MEASURE delivery={delivery} {mode} {run} first_us={first} all_us={all} p95_us={} reads={} visits={} parses={} lease_peak={}",
+            times[48],
+            input.1.swap(0, Relaxed),
+            input.2.swap(0, Relaxed),
+            java.parses() - before,
+            budget.peak()
+        );
+    }
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn delivery_controls() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    const CALL: &str = "file:///fixture/Caller.java";
+    struct Input {
+        reads: AtomicUsize,
+        api: AtomicUsize,
+        live: AtomicBool,
+        c: Cancellation,
+        mode: &'static str,
+    }
+    impl WorkspaceFiles for Input {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            f(CALL)
+        }
+        fn current(&self) -> bool {
+            self.live.load(SeqCst)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            if u == API {
+                if self.api.fetch_add(1, SeqCst) == 3 {
+                    match self.mode {
+                        "end-cancel" => self.c.cancel(),
+                        "end-epoch" => self.live.store(false, SeqCst),
+                        _ => {}
+                    }
+                }
+                return Files.read(u);
+            }
+            assert_eq!(u, CALL);
+            if self.reads.fetch_add(1, SeqCst) == 1 {
+                match self.mode {
+                    "cancel"=>self.c.cancel(),
+                    "revoke"=>self.live.store(false,SeqCst),
+                    "denied"=>return Err(Error::Denied),
+                    "utf16"=>return Ok("class Caller {Api api; void f(Long id){\napi.run(id);\naaa\u{1F600}run(id);\n}}".into()),
+                    _=>{}
+                }
+            }
+            Ok("class Caller {Api api; void f(Long id){\napi.run(id);\napi.run(id);\n}}".into())
+        }
+    }
+    let mut failures = Vec::new();
+    for mode in [
+        "valid",
+        "cancel",
+        "revoke",
+        "denied",
+        "utf16",
+        "foreign",
+        "end-cancel",
+        "end-epoch",
+    ] {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let c = Cancellation::default();
+        let input = Arc::new(Input {
+            reads: AtomicUsize::new(0),
+            api: AtomicUsize::new(0),
+            live: AtomicBool::new(true),
+            c: c.clone(),
+            mode,
+        });
+        let p = java.provider_with_files(rt.session("S").unwrap(), input.clone());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        assert!(h.has_manifest());
+        let mut r = request(&h, "references", 0, 20);
+        r.limit = Some(200);
+        if mode == "foreign" {
+            r.session_id = "B".into();
+        }
+        let mut reply = None;
+        p.query(&h, &r, &c, &mut |v| {
+            assert!(reply.is_none());
+            reply = Some(v)
+        });
+        let page = reply.unwrap();
+        println!(
+            "CONTROL {mode} {:?} n={} api={} target={}",
+            page.status,
+            page.items.len(),
+            input.api.load(SeqCst),
+            input.reads.load(SeqCst)
+        );
+        if mode == "valid" {
+            assert_eq!(page.status, Status::Ok);
+            assert_eq!(page.items.len(), 2);
+            if input.reads.load(SeqCst) != 2 {
+                failures.push("per-item reads");
+            }
+        } else {
+            if matches!(page.status, Status::Ok | Status::Partial)
+                || !page.items.is_empty()
+                || page.next_cursor.is_some()
+                || page.complete
+            {
+                failures.push(mode);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
