@@ -911,3 +911,122 @@ fn h1_reference_pages_across_callers_and_session_edits() {
     assert!(!matches!(denied.status, Status::Ok | Status::Partial));
     assert!(denied.items.is_empty());
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn page_cost() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        time::Instant,
+    };
+    struct Input(Vec<(&'static str, Arc<str>)>, AtomicUsize, AtomicUsize);
+    impl WorkspaceFiles for Input {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            self.2.fetch_add(1, Relaxed);
+            for (u, _) in &self.0 {
+                f(u)?;
+            }
+            Ok(())
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            self.1.fetch_add(1, Relaxed);
+            self.0
+                .iter()
+                .find(|(v, _)| *v == u)
+                .map(|(_, s)| s.clone())
+                .ok_or(Error::Denied)
+        }
+    }
+    let mode = std::env::var("PROBE").unwrap();
+    let refs = mode == "references";
+    let input = Arc::new(Input(
+        if refs {
+            let caller = |name: &str| {
+                format!(
+                    "class {name} {{Api api; void f(Long id){{\n{} }} }}",
+                    "api.run(id);\n".repeat(5003)
+                )
+            };
+            vec![
+                (API, Files.read(API).unwrap()),
+                ("file:///fixture/A.java", caller("A").into()),
+                ("file:///fixture/B.java", caller("B").into()),
+            ]
+        } else {
+            let mut text = String::from("class Api {\n");
+            for i in 1..=10005 {
+                text.push_str(&format!("void f{i}(){{}}\n"));
+            }
+            text.push('}');
+            vec![(API, text.into())]
+        },
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ));
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(64_000_000));
+    let rt =
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 64_000_000).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), input.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    for run in 0..3 {
+        let mut q = v.query(
+            "q",
+            Document {
+                uri: API.into(),
+                version: 1,
+            },
+            None,
+            200,
+        );
+        let mut r = request(&h, "references", 0, 20);
+        r.limit = Some(200);
+        let mut times = vec![];
+        let mut count = 0;
+        let before = java.parses();
+        let start = Instant::now();
+        for idx in 0..51 {
+            let t = Instant::now();
+            if refs {
+                let page = collect(&p, &h, &r, &c);
+                times.push(t.elapsed().as_micros());
+                assert_eq!(page.status, Status::Ok);
+                for it in page.items {
+                    assert_eq!(it.range.start.line, count % 5003 + 1);
+                    count += 1;
+                }
+                r.cursor = page.next_cursor;
+                assert_eq!(idx < 50, r.cursor.is_some());
+            } else {
+                let page = v.structure(&q, &c);
+                times.push(t.elapsed().as_micros());
+                assert_eq!(page.status, Status::Ok);
+                for it in &page.items {
+                    assert_eq!(it.selection.start.line, count);
+                    count += 1;
+                }
+                if idx < 50 {
+                    q = page.next_query("more").unwrap()
+                } else {
+                    assert!(page.next_query("tail").is_none());
+                }
+            }
+        }
+        assert_eq!(count, 10006);
+        let all = start.elapsed().as_micros();
+        let first = times[0];
+        times.sort();
+        println!(
+            "MEASURE {mode} {run} first_us={first} all_us={all} p95_us={} reads={} visits={} parses={} lease_peak={}",
+            times[48],
+            input.1.swap(0, Relaxed),
+            input.2.swap(0, Relaxed),
+            java.parses() - before,
+            budget.peak()
+        );
+    }
+}

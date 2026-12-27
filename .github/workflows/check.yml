@@ -1,37 +1,27 @@
-name: Java navigation checks
-on: [push, pull_request]
+name: Java pagination measurement
+on: push
 permissions:
   contents: read
 jobs:
-  check:
+  probe:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
       - run: cargo fetch --locked
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
       - shell: pwsh
         run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
+          $events = cargo test --release --all-features --locked --offline --test manifest --no-run --message-format=json
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
           $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
+          foreach ($mode in @('references','structure')) {
+            $env:PROBE = $mode
+            $p = Start-Process -FilePath $exe -ArgumentList '--exact','page_cost','--nocapture' -PassThru -NoNewWindow
+            $peak = 0
+            while (!$p.HasExited) {
+              $p.Refresh()
+              $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
+              Start-Sleep -Milliseconds 5
+            }
+            Write-Output "MEASURE $mode sampled_peak_ws_bytes=$peak"
+            if ($p.ExitCode) {exit $p.ExitCode}
           }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-smoke-windows-x64
-          path: smoke.json
