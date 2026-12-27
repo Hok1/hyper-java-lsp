@@ -91,17 +91,7 @@ fn draft_signature_reaches_caller() {
 #[test]
 #[ignore = "requires local authorized source snapshot"]
 fn user_service_draft() {
-    let root =
-        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
-    let api = std::fs::read_to_string(
-        root.join("ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java"),
-    )
-    .unwrap();
-    let caller =
-        std::fs::read_to_string(root.join(
-            "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
-        ))
-        .unwrap();
+    let (api, caller) = user_sources();
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
     rt.apply(&[saved(API, &api), saved(USE, &caller)]).unwrap();
@@ -1677,4 +1667,167 @@ fn package_types_are_not_java_lang_scalars() {
     }])
     .unwrap();
     assert_eq!(report().items.len(), 3);
+}
+
+fn user_sources() -> (String, String) {
+    let root =
+        std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
+    let api = std::fs::read_to_string(
+        root.join("ruoyi-system/src/main/java/com/ruoyi/system/service/ISysUserService.java"),
+    )
+    .unwrap();
+    let caller =
+        std::fs::read_to_string(root.join(
+            "ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+        ))
+        .unwrap();
+    (api, caller)
+}
+
+#[test]
+fn service_journey_public() {
+    service_journey(
+        "interface Users { Object selectUserById(Long userId); }",
+        "class Controller { Users users; void read(Long userId) {\n users.selectUserById(userId);\n users.selectUserById(userId); } }",
+        0,
+        [1, 2],
+    );
+}
+
+#[test]
+#[ignore = "requires authorized local RuoYi source"]
+fn service_journey_ruoyi() {
+    let (api, caller) = user_sources();
+    service_journey(&api, &caller, 51, [107, 225]);
+}
+
+fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(API, api), saved(USE, caller)]).unwrap();
+    let open = |session: &str| {
+        let p = facts.provider(rt.session(session).unwrap());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        (p, h)
+    };
+    let (pa, ha) = open("A");
+    let (pb, hb) = open("B");
+    let (ea, eb) = (|| ha.revision(), || hb.revision());
+    let a = Editor::new(&ha, "A", &ea, Some(&pa));
+    let b = Editor::new(&hb, "B", &eb, Some(&pb));
+    let c = Cancellation::default();
+    let doc = |uri: &str, version| Document {
+        uri: uri.into(),
+        version,
+    };
+    let edit = |uri: &str, version, text: &str| Change::Edit {
+        session: "A".into(),
+        document: doc(uri, version),
+        text: text.into(),
+    };
+    let at = caller.find("selectUserById(userId)").unwrap();
+    let pos = position(caller, at).unwrap();
+    assert_eq!(pos.line, lines[0]);
+    let req=serde_json::from_value(serde_json::json!({
+        "contract":"H1","operation":"definition","workspaceId":"W","sessionId":"A","revision":ha.revision(),
+        "requestId":"navigate","document":{"uri":USE,"version":1},"position":pos
+    })).unwrap();
+    let page = collect(&pa, &ha, &req, &c);
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].uri, API);
+    assert_eq!(page.items[0].range.start.line, declaration);
+    assert!(page.next_cursor.is_none());
+    let query = |action| a.run(a.query("file", Some(doc(USE, 1)), action, 20), &c);
+    let diagnostics = || {
+        a.run(
+            a.query("project", None, Action::Diagnostics(Scope::Project), 20),
+            &c,
+        )
+    };
+    let other = || {
+        b.run(
+            b.query("other", None, Action::Diagnostics(Scope::Project), 20),
+            &c,
+        )
+    };
+    let sig = || Action::SignatureHelp(position(caller, at + "selectUserById(".len()).unwrap());
+    let old = query(sig());
+    assert!(
+        matches!(&old.items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["selectUserById(Long)"])
+    );
+    let baseline = diagnostics();
+    assert_eq!(baseline.status, Status::Partial);
+    assert!(baseline.items.is_empty());
+    let draft = api.replace(
+        "selectUserById(Long userId)",
+        "selectUserById(String userId)",
+    );
+    rt.apply(&[edit(API, 2, &draft)]).unwrap();
+    assert_eq!(a.revalidate(&old, &c), Err(Status::Stale));
+    assert!(
+        matches!(&query(sig()).items[..],[Entry::SignatureHelp{signatures,..}] if signatures==&["selectUserById(String)"])
+    );
+    let members = query(Action::Completion {
+        position: position(caller, at + "selectUserByI".len()).unwrap(),
+        trigger: None,
+    });
+    assert!(
+        matches!(&members.items[..],[Entry::Completion{label,..}] if label=="selectUserById(String)"),
+        "{:?}",
+        members.items
+    );
+    let check = |expected: &[u32]| {
+        let page = diagnostics();
+        assert_eq!(page.status, Status::Partial);
+        assert!(page.next_cursor.is_none());
+        let got = page
+            .items
+            .iter()
+            .map(|item| match item {
+                Entry::Diagnostic { location, rule, .. }
+                    if location.document.uri == USE && rule == "java.argument.type" =>
+                {
+                    location.range.start.line
+                }
+                _ => panic!("unexpected {item:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(got, expected);
+        let clean = other();
+        assert_eq!(clean.status, Status::Partial);
+        assert!(clean.items.is_empty() && clean.next_cursor.is_none());
+        page
+    };
+    let errors = check(&lines);
+    let Entry::Diagnostic { id, location, .. } = &errors.items[0] else {
+        unreachable!()
+    };
+    let fixes = query(Action::CodeActions {
+        diagnostic_id: id.clone(),
+        range: location.range,
+    });
+    let [Entry::CodeAction { edits, .. }] = &fixes.items[..] else {
+        panic!("missing fix")
+    };
+    let fixed = apply_edits(caller, edits).unwrap();
+    assert_eq!(
+        fixed,
+        caller.replacen(
+            "selectUserById(userId)",
+            "selectUserById(java.lang.String.valueOf(userId))",
+            1
+        )
+    );
+    rt.apply(&[edit(USE, 2, &fixed)]).unwrap();
+    assert_eq!(a.revalidate(&fixes, &c), Err(Status::Stale));
+    check(&lines[1..]);
+    // Replay the original text as a new version, without touching the source tree.
+    rt.apply(&[edit(USE, 3, caller)]).unwrap();
+    check(&lines);
+    rt.apply(&[Change::Close {
+        session: "A".into(),
+        uri: API.into(),
+    }])
+    .unwrap();
+    check(&[]);
 }
