@@ -2436,3 +2436,65 @@ fn chained_generic_receiver_does_not_offer_factory_overloads() {
     assert!(matches!(&public.items[..],[Entry::Completion{label,..}] if label=="find(Object)"));
     assert!(public.next.is_none());
 }
+
+#[test]
+fn inherited_java_binding_blocks_only_unsafe_conversions() {
+    let src = concat!(
+        "class Caller extends Mid { Api api; void f(Long id){api.run(id);} }\n",
+        "class Safe extends Clean { Api api; void f(Long id){api.run(id);} }\n",
+        "class Missing extends External { Api api; void f(Long id){api.run(id);} }\n",
+        "class Impl implements Flags { Api api; void f(Long id){api.run(id);} }",
+    );
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, src),
+        saved("file:///fixture/Parents.java","class Mid extends Parent {} class Parent { protected Object java; } interface Flags { Object java = null; } class Clean {}"),
+        saved(API, "interface Api {void run(String id);}"),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "check",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let report = query(Action::Diagnostics(Scope::File));
+
+    assert_eq!(report.items.len(), 4);
+    for item in report.items {
+        let Entry::Diagnostic {
+            id,
+            location,
+            fix_ids,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        let fix = query(Action::CodeActions {
+            diagnostic_id: id,
+            range: location.range,
+        });
+        let line = location.range.start.line;
+        let expected = usize::from(line == 1);
+        assert_eq!(
+            (fix_ids.len(), fix.items.len()),
+            (expected, expected),
+            "line {line}"
+        );
+    }
+}
