@@ -2132,3 +2132,82 @@ fn imported_package_head_cannot_prove_generic_owner() {
         assert_eq!(page.status, Status::Partial);
     }
 }
+
+#[test]
+fn enum_members_after_constants_keep_one_indent_and_valid_selections() {
+    let src = "enum Mode {\r\nON, OFF\r\n;\r\n/* \u{1f600} {\r\n  keep } */\r\n  String label = \"\u{1f600}}\";\r\nString text() {\r\nreturn label; // }\r\n}\r\n}\r\n";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, src)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let request = |version, selection| {
+        e.query(
+            "fmt",
+            Some(Document {
+                uri: USE.into(),
+                version,
+            }),
+            Action::Format {
+                selection,
+                style: "default".into(),
+                newline: "\r\n".into(),
+            },
+            20,
+        )
+    };
+    let ticket = |selection| request(1, selection);
+    let whole = e.run(ticket(None), &c);
+    assert_eq!(whole.status, Status::Partial);
+    let [Entry::Format { edits, .. }] = &whole.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(src, edits).unwrap(),
+        "enum Mode {\r\n    ON, OFF\r\n    ;\r\n    /* \u{1f600} {\r\n  keep } */\r\n    String label = \"\u{1f600}}\";\r\n    String text() {\r\n        return label; // }\r\n    }\r\n}\r\n"
+    );
+    let select = |start, end| {
+        Some(Range {
+            start: Position {
+                line: 5,
+                character: start,
+            },
+            end: Position {
+                line: 5,
+                character: end,
+            },
+        })
+    };
+    let selected = e.run(ticket(select(0, 20)), &c);
+    let [Entry::Format { edits, .. }] = &selected.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(src, edits).unwrap(),
+        src.replace("  String label", "    String label")
+    );
+    assert!(e.run(ticket(select(1, 20)), &c).items.is_empty());
+    assert_eq!(e.run(ticket(select(0, 19)), &c).status, Status::Error);
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(e.run(ticket(None), &cancelled).status, Status::Cancelled);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: USE.into(),
+            version: 2,
+        },
+        text: src.replace("OFF", "IDLE").into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&selected, &c), Err(Status::Stale));
+    assert_eq!(e.run(ticket(None), &c).status, Status::Stale);
+    assert!(!e.run(request(2, None), &c).items.is_empty());
+    rt.revoke();
+    let denied = e.run(request(2, None), &c);
+    assert_eq!(denied.status, Status::Stale);
+    assert!(denied.items.is_empty());
+}
