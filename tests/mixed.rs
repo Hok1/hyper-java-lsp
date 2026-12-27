@@ -130,6 +130,7 @@ fn scale() {
                 })
                 .collect::<Vec<_>>();
             rt.apply(&changes).unwrap();
+            drop(changes);
             let views = chunk
                 .iter()
                 .filter(|u| u.ends_with(".java"))
@@ -146,6 +147,7 @@ fn scale() {
                     failed += views.len();
                 }
             }
+            drop(views);
             rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
         }
         assert!(s.handle().list().is_empty());
