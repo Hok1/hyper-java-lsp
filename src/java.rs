@@ -914,7 +914,12 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
             _ => {}
         }
         for c in children(n).into_iter().rev() {
-            stack.push((c, owner.clone(), anonymous))
+            // Declarations, parameters and calls read names and literals from
+            // their parents. Bare type identifiers also emit their own usage
+            // spans. Keep them even though they have no children.
+            if c.named_child_count() != 0 || c.kind() == "type_identifier" {
+                stack.push((c, owner.clone(), anonymous))
+            }
         }
     }
     // Only strengthen an implicit receiver when its complete signature is declared
