@@ -268,26 +268,29 @@ impl JavaProvider {
                         )
                 })
                 .and_then(|d| streamed.take(&d.uri));
-            let mut method = None;
-            let mut accept =
-                |files: &mut BTreeMap<String, Unit>, uri: &str, unit: Unit| -> Result<()> {
-                    if let Some(scan) = &mut symbols {
-                        scan.consume(uri, unit, c)
-                    } else {
-                        if first.as_deref() == Some(uri) {
-                            method = method_filter(r, &unit);
-                        } else if uri.ends_with(".java")
-                            && let Some((name, owner)) = &method
-                        {
-                            if let Some(target) = method_target(unit, name, owner, r.operation) {
-                                files.insert(uri.to_owned(), target);
-                            }
-                            return Ok(());
+            let mut method: Option<MethodScan> = None;
+            let mut accept = |files: &mut BTreeMap<String, Unit>,
+                              uri: &str,
+                              unit: Unit,
+                              method: &mut Option<MethodScan>|
+             -> Result<()> {
+                if let Some(scan) = &mut symbols {
+                    scan.consume(uri, unit, c)
+                } else {
+                    if first.as_deref() == Some(uri) {
+                        *method = method_filter(r, &unit);
+                    } else if uri.ends_with(".java")
+                        && let Some(m) = method.as_ref()
+                    {
+                        if let Some(target) = method_target(unit, &m.name, &m.owner, r.operation) {
+                            files.insert(uri.to_owned(), target);
                         }
-                        files.insert(uri.to_owned(), unit);
-                        Ok(())
+                        return Ok(());
                     }
-                };
+                    files.insert(uri.to_owned(), unit);
+                    Ok(())
+                }
+            };
             for uri in inputs.keys().chain(first.iter()).chain(streamed.iter()) {
                 if !supported(uri) {
                     continue;
@@ -300,7 +303,12 @@ impl JavaProvider {
                     && r.document.as_ref().is_none_or(|d| d.uri != *uri)
                     && let Some(shared) = &self.shared
                 {
-                    accept(&mut files, uri, java_unit(shared, uri)?)?;
+                    let unit = if let Some(m) = method.as_mut().filter(|m| m.zero_arg) {
+                        shared.method_unit(h, r, uri, c, m, &mut parser)?
+                    } else {
+                        java_unit(shared, uri)?
+                    };
+                    accept(&mut files, uri, unit, &mut method)?;
                     continue;
                 }
                 let transient;
@@ -348,7 +356,7 @@ impl JavaProvider {
                 } else {
                     parse(&mut parser, text)
                 };
-                accept(&mut files, uri, unit)?;
+                accept(&mut files, uri, unit, &mut method)?;
             }
             modules.resolve();
             let engine = Provider {
@@ -397,10 +405,31 @@ impl JavaProvider {
         Ok(value)
     }
 }
+struct MethodScan {
+    name: String,
+    owner: Arc<str>,
+    zero_arg: bool,
+    bytes: u64,
+}
+impl MethodScan {
+    fn may_contribute(&self, text: &str, op: Operation) -> bool {
+        // Direct method names are read verbatim from the tree. Preserve
+        // annotation-generated accessors, test-source owner shadowing and
+        // every parent edge, including intermediaries with no matching name.
+        if text.contains(&self.name) || text.contains('@') || text.contains(r"\u") {
+            return true;
+        }
+        match op {
+            Operation::Definition => false,
+            Operation::References => text.contains(self.owner.rsplit('.').next().unwrap_or("")),
+            _ => true,
+        }
+    }
+}
 // The single-name projection is safe only for a direct method query.
 // Keep the source intact for argument types, competing imports and dispatch.
 // Chains, nested arguments, injections and builders require other names.
-fn method_filter(r: &Request, source: &Unit) -> Option<(String, Arc<str>)> {
+fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
     let pos = r.position.as_ref()?;
     let (i, hit) = super::site_at(source, pos.line, pos.character as usize)?;
     (hit.kind == "method"
@@ -408,7 +437,12 @@ fn method_filter(r: &Request, source: &Unit) -> Option<(String, Arc<str>)> {
         && !source.chains.contains_key(&i)
         && !source.injections.contains_key(&i)
         && !source.nested.iter().any(|entry| entry.0 == i))
-    .then(|| (hit.name.clone(), hit.owner.clone()))
+    .then(|| MethodScan {
+        name: hit.name.clone(),
+        owner: hit.owner.clone(),
+        zero_arg: hit.args.is_empty(),
+        bytes: 0,
+    })
 }
 
 fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Option<Unit> {

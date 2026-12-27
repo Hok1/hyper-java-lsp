@@ -1398,3 +1398,131 @@ fn test_static_import_competition_is_partial_for_both_owners() {
         assert!(page.items.is_empty() && !page.complete && page.reason.is_some());
     }
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Wide(String, AtomicBool);
+    const MID: &str = "file:///fixture/Mid.java";
+    const A: &str = "file:///fixture/StaticA.java";
+    const B: &str = "file:///fixture/StaticB.java";
+    const TEST: &str = "file:///fixture/src/test/java/Calls.java";
+    const TYPE: &str = "file:///fixture/ZZUser.java";
+    const CALLER: &str = "file:///fixture/ZZCaller.java";
+    const BROKEN: &str = "file:///fixture/ZZIncomplete.java";
+    impl WorkspaceFiles for Wide {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for i in 0..160 {
+                f(&format!("file:///fixture/A0{i:03}.java"))?;
+            }
+            f(API)?;
+            f(MID)?;
+            f(A)?;
+            f(B)?;
+            f(IMPL)?;
+            f(CALLER)?;
+            f(BROKEN)?;
+            f(TYPE)?;
+            f(TEST)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            if u == TYPE && self.1.load(Ordering::Relaxed) {
+                return Err(Error::Denied);
+            }
+            Ok(match u{
+                MID=>"package p; interface Mid extends Api {}".into(),
+                A=>"package p; public class StaticA { public static void load(){} }".into(),
+                B=>"package p; public class StaticB { public static void load(){} }".into(),
+                TEST=>"import static p.StaticA.load; import static p.StaticB.load; class Calls { void go(){load();} }".into(),
+                TYPE=>"package p; import lombok.Getter; @Getter class User { String name; }".into(),
+                API=>"package p; interface Api { long run(); long run(Long arg); }".into(),
+                IMPL=>"package p; class Z implements Mid { public long run(){return 0;} public long run(Long arg){return 1;} }".into(),
+                CALLER=>"package p; class Caller { User user; String lookup(){return user.getName();} Api api; long test(Long n){api.run(n); return api.run();} }".into(),
+                BROKEN=>"class Draft { void open(".into(),
+                _ if u.starts_with("file:///fixture/A0")=>self.0.as_str().into(),
+                _=>return Err(Error::Denied),
+            })
+        }
+    }
+    let files = Arc::new(Wide(
+        format!(
+            "class F {{ {} }}",
+            (0..48)
+                .map(|i| format!("int method{i}(){{return {i};}}"))
+                .collect::<String>()
+        ),
+        AtomicBool::new(false),
+    ));
+    let dir = Disk::new();
+    let rt = Runtime::open_cached(
+        "W",
+        "file:///fixture/",
+        Arc::new(Budget::new(16_000_000)),
+        &dir.0,
+        1_500_000,
+    )
+    .unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let c = Cancellation::default();
+    for (op, src, dst) in [
+        ("references", API, CALLER),
+        ("definition", CALLER, API),
+        ("implementation", API, IMPL),
+    ] {
+        let offset = |u| {
+            let t = files.read(u).unwrap();
+            t.find("run()").unwrap() as u32
+        };
+        let mut r = request(&h, op, 0, offset(src));
+        r.document.as_mut().unwrap().uri = src.into();
+        let before = rt.cache_stats().unwrap().misses;
+        let page = collect(&p, &h, &r, &c);
+        assert_eq!(page.items.len(), 1, "{page:?}");
+        assert!(page.next_cursor.is_none());
+        assert_eq!(page.items[0].uri, dst);
+        assert_eq!(page.items[0].range.start.character, offset(dst));
+        if op == "references" {
+            assert_eq!(page.status, Status::Partial);
+            assert!(!page.complete);
+        }
+        let misses = rt.cache_stats().unwrap().misses - before;
+        assert!(misses < 100, "{op} loaded {misses} failed/cold v11 rows");
+    }
+
+    let at = files.read(CALLER).unwrap().find("getName").unwrap() as u32;
+    let mut query = request(&h, "definition", 0, at);
+    query.document.as_mut().unwrap().uri = CALLER.into();
+    let page = collect(&p, &h, &query, &c);
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].uri, TYPE);
+    assert_eq!(
+        page.items[0].range.start.character,
+        files.read(TYPE).unwrap().find("name;").unwrap() as u32
+    );
+    for uri in [A, B] {
+        let mut refs = request(
+            &h,
+            "references",
+            0,
+            files.read(uri).unwrap().find("load()").unwrap() as u32,
+        );
+        refs.document.as_mut().unwrap().uri = uri.into();
+        let ambiguous = collect(&p, &h, &refs, &c);
+        assert!(
+            ambiguous.items.is_empty() && !ambiguous.complete,
+            "{ambiguous:?}"
+        );
+        assert_eq!(ambiguous.status, Status::Partial);
+        assert!(ambiguous.reason.as_deref().unwrap().contains("test calls"));
+    }
+
+    files.1.store(true, Ordering::Relaxed);
+    let page = collect(&p, &h, &query, &c);
+    assert!(
+        page.items.is_empty() && !page.complete && page.status != Status::Ok,
+        "{page:?}"
+    );
+}
