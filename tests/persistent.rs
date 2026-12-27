@@ -347,3 +347,119 @@ fn scoped_generic_upgrades_only_on_demand() {
         assert_eq!(java.parses(), parses);
     }
 }
+
+#[test]
+fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
+    const LEFT: &str = "file:///work/left/app/";
+    const RIGHT: &str = "file:///work/right/app/";
+    let dir = Cache::new();
+    let open = |cache: &Cache, root: &str| {
+        Runtime::open_cached(
+            "W",
+            root,
+            Arc::new(Budget::new(32_000_000)),
+            &cache.0,
+            8_000_000,
+        )
+    };
+    let api = format!("{LEFT}Api.java");
+    let other = format!("{RIGHT}Api.java");
+    let late = format!("{LEFT}Late.java");
+    let saved = |uri: &str, text: &str| Change::Saved {
+        uri: uri.into(),
+        text: text.into(),
+    };
+    let files = || {
+        [
+            saved(&api, "interface Api {void run(Long x);}"),
+            saved(&late, "interface Late {void load();}"),
+        ]
+    };
+    let c = Cancellation::default();
+    {
+        let rt = open(&dir, LEFT).unwrap();
+        // Match the v9 partition used by 5043ece, with deliberately invalid
+        // bytes so any attempt to deserialize it as v11 is observable.
+        let old = hyper_lsp_core::shared::Analysis {
+            provider: "java".into(),
+            version: 9,
+            config: "java:tree-sitter-java-0.23.5:null".into(),
+        };
+        rt.install(old.clone(), 65536, |_, _, _| Ok(vec![0xff]))
+            .unwrap();
+        rt.apply(&files()).unwrap();
+        let session = rt.session("seed").unwrap();
+        let views = [&api, &late].map(|uri| session.view(&old, uri).unwrap());
+        assert_eq!(session.facts_batch(&views, &c).unwrap().len(), 2);
+        assert_eq!(rt.cache_stats().unwrap().writes, 2);
+    }
+    assert!(matches!(open(&dir, RIGHT), Err(Error::Denied)));
+    let check = |rt: &Runtime, java: &JavaFacts, id: &str, uri: &str, version, expected: &str| {
+        let p = java.provider(rt.session(id).unwrap());
+        let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+        let epoch = || h.revision();
+        let hosted = Hosted::new(&h, id, &epoch, Some(&p));
+        let q = hosted.query(
+            "structure",
+            Document {
+                uri: uri.into(),
+                version,
+            },
+            None,
+            10,
+        );
+        let page = hosted.structure(&q, &c);
+        assert_eq!(page.status, Status::Ok);
+        assert_eq!(page.items[1].signature.as_deref(), Some(expected));
+    };
+    for cold in [true, false] {
+        let rt = open(&dir, LEFT).unwrap();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        assert_eq!(java.analysis().version, 11);
+        let clean = rt.session("clean").unwrap();
+        assert!(matches!(
+            clean.view(java.analysis(), &api),
+            Err(Error::Missing)
+        ));
+        assert_eq!(rt.cache_stats().unwrap().hits, 0);
+        rt.apply(&files()).unwrap();
+        assert_eq!(java.parses(), 0);
+        check(&rt, &java, "clean", &api, 1, "run(Long)");
+        assert_eq!(java.parses(), usize::from(cold));
+        assert_eq!(rt.cache_stats().unwrap().writes, u64::from(cold));
+        check(&rt, &java, "clean", &late, 1, "load()");
+        assert_eq!(java.parses(), if cold { 2 } else { 0 });
+        assert_eq!(rt.cache_stats().unwrap().hits, if cold { 0 } else { 2 });
+        if cold {
+            let mut sessions = Vec::new();
+            for (id, ty) in [("A", "String"), ("B", "Integer")] {
+                sessions.push(rt.session(id).unwrap());
+                rt.apply(&[Change::Edit {
+                    session: id.into(),
+                    document: Document {
+                        uri: api.clone(),
+                        version: 2,
+                    },
+                    text: format!("interface Api {{void run({ty} x);}}").into(),
+                }])
+                .unwrap();
+            }
+            check(&rt, &java, "A", &api, 2, "run(String)");
+            check(&rt, &java, "B", &api, 2, "run(Integer)");
+            check(&rt, &java, "clean", &api, 1, "run(Long)");
+            assert_eq!(java.parses(), 4);
+            assert_eq!(rt.cache_stats().unwrap().writes, 2);
+            let sibling = Cache::new();
+            let right = open(&sibling, RIGHT).unwrap();
+            let right_java = JavaFacts::install(&right, 4_000_000).unwrap();
+            right
+                .apply(&[saved(&other, "interface Api {void run(Boolean x);}")])
+                .unwrap();
+            check(&right, &right_java, "clean", &other, 1, "run(Boolean)");
+            assert!(matches!(
+                clean.view(java.analysis(), &other),
+                Err(Error::Denied)
+            ));
+        }
+    }
+}
