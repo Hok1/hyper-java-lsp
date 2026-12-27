@@ -27,6 +27,65 @@ fn read(input: &mut impl BufRead) -> Result<Option<Value>, String> {
         .map(Some)
         .map_err(|_| "json".into())
 }
+// Content-Length must precede the body. The synchronous server cannot
+// receive edits during this immutable query, so a second walk can stream
+// multi-page results without keeping the full set of locations in memory.
+fn write_locations(
+    p: &Provider,
+    request: &Value,
+    id: &Value,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let prefix = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":["#);
+    let mut chunk = Vec::new();
+    let mut walk = |mut send: Option<&mut dyn Write>| -> io::Result<(usize, bool)> {
+        let mut req = request.clone();
+        let mut first = true;
+        let mut length = 0usize;
+        let mut paged = false;
+        loop {
+            let page = p.query(&req);
+            chunk.clear();
+            for item in page["items"].as_array().ok_or(io::ErrorKind::InvalidData)? {
+                if item["confidence"] != "exact" {
+                    continue;
+                }
+                if !first {
+                    chunk.push(b',');
+                }
+                first = false;
+                chunk.extend_from_slice(br#"{"uri":"#);
+                serde_json::to_writer(&mut chunk, &item["uri"])?;
+                chunk.extend_from_slice(br#","range":"#);
+                serde_json::to_writer(&mut chunk, &item["range"])?;
+                chunk.push(b'}');
+            }
+            length = length
+                .checked_add(chunk.len())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            if let Some(sink) = send.as_mut() {
+                sink.write_all(&chunk)?;
+            }
+            if page["nextCursor"].is_null() {
+                break;
+            }
+            paged = true;
+            req["cursor"] = page["nextCursor"].clone();
+        }
+        Ok((length, paged))
+    };
+    let (bytes, paged) = walk(None)?;
+    let length = bytes + prefix.len() + 2;
+    write!(out, "Content-Length: {length}\r\n\r\n{prefix}")?;
+    if paged {
+        walk(Some(out))?;
+    } else {
+        out.write_all(&chunk)?;
+    }
+    out.write_all(b"]}")?;
+    out.flush()
+}
+
 pub fn serve() -> Result<(), String> {
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
@@ -118,33 +177,16 @@ pub fn serve() -> Result<(), String> {
             ) if !shutdown => {
                 let p = provider.as_ref().ok_or("not initialized")?;
                 let uri = &params["textDocument"]["uri"];
-                let mut request = json!({
+                let request = json!({
                 "contract":"H1","requestId":id,"workspaceId":"stdio","sessionId":"stdio",
-                "revision":revision,"operation":method.trim_start_matches("textDocument/"),
+                "revision":revision,"limit":200,"operation":method.trim_start_matches("textDocument/"),
                 "document":{"uri":uri,"version":versions.get(uri.as_str().unwrap_or_default()).copied().unwrap_or(1)},
                 "position":params["position"],"includeDeclaration":params["context"]["includeDeclaration"]==true
                 });
-                let mut locations = Vec::new();
-                loop {
-                    let a = p.query(&request);
-                    locations.extend(
-                        a["items"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter(|v| v["confidence"] == "exact")
-                            .map(|v| json!({"uri":v["uri"],"range":v["range"]})),
-                    );
-                    if a["nextCursor"].is_null() {
-                        break;
-                    }
-                    if locations.len() >= 10000 {
-                        reply["error"] = json!({"code":-32000,"message":"budgetExceeded"});
-                        break;
-                    }
-                    request["cursor"] = a["nextCursor"].clone();
+                if !id.is_null() {
+                    write_locations(p, &request, id, &mut out).map_err(|_| "stdout")?;
                 }
-                Value::Array(locations)
+                continue;
             }
             _ => {
                 reply["error"] = json!({"code":-32601,"message":"Method not found"});
