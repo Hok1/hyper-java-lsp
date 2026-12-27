@@ -894,7 +894,10 @@ fn h1_reference_pages_across_callers_and_session_edits() {
     let mut check = request(&other, "references", 0, 20);
     check.session_id = "clean".into();
     check.limit = Some(200);
-    check.cursor = tail.cursor;
+    fresh.cursor = collect(&p, &h, &fresh, &c).next_cursor;
+    assert!(fresh.cursor.is_some());
+    assert_eq!(check.revision, fresh.revision);
+    check.cursor = fresh.cursor.clone();
     assert_eq!(collect(&clean, &other, &check, &c).status, Status::Stale);
     check.cursor = None;
     let original = collect(&clean, &other, &check, &c);
@@ -903,8 +906,6 @@ fn h1_reference_pages_across_callers_and_session_edits() {
     assert_eq!(original.items[199].uri, A);
     assert_eq!(original.items[199].range.start.line, 200);
     assert_eq!(java.parses(), 4);
-    fresh.cursor = collect(&p, &h, &fresh, &c).next_cursor;
-    assert!(fresh.cursor.is_some());
     rt.revoke();
     let denied = collect(&p, &h, &fresh, &c);
     assert!(!matches!(denied.status, Status::Ok | Status::Partial));
