@@ -116,3 +116,38 @@ fn external_type_and_method_hover_are_grant_scoped() {
         assert_eq!(p.query(&q)["items"], json!([]));
     }
 }
+
+#[test]
+fn applied_type_prefers_local_and_never_promotes_an_external_entry() {
+    let caller = "package app; import lib.Box; class Caller { Box<String> value; }";
+    let ty = "package lib; public class Box<T> {}";
+    let uri = "jar:file:///synthetic/library.jar!/lib/Box.java";
+    let q = json!({"contract":"H1","operation":"typeDefinition","workspaceId":"W","revision":1,"sessionId":"S","requestId":"type","document":{"uri":"file:///w/Caller.java","version":1},"position":{"line":0,"character":caller.find("value").unwrap()}});
+    let host = || MemoryHost::new("file:///w/", 65536, 1, BTreeMap::new());
+    let c = Cancellation::default();
+    let local = create_provider(
+        "W",
+        1,
+        "file:///w/",
+        &json!({"Caller.java":caller,"Box.java":ty}),
+    )
+    .unwrap();
+    let page = local
+        .query_with_dependency(&q, &host(), uri, &c, 0)
+        .unwrap();
+    assert_eq!(page["items"][0]["uri"], "file:///w/Box.java");
+    assert_eq!(page["status"], "ok");
+    let external = create_provider("W", 1, "file:///w/", &json!({"Caller.java":caller})).unwrap();
+    let grant = host().with_dependencies(BTreeMap::from([(uri.into(), ty.into())]));
+    let page = external
+        .query_with_dependency(&q, &grant, uri, &c, 4096)
+        .unwrap();
+    assert_eq!(page["items"][0]["uri"], uri);
+    assert_eq!(page["items"][0]["confidence"], "inferred");
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["complete"], false);
+    assert!(matches!(
+        external.query_with_dependency(&q, &host(), uri, &c, 4096),
+        Err(Error::Denied)
+    ));
+}

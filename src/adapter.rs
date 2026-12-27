@@ -801,6 +801,16 @@ impl Provider {
                                 && x.name == hit.name
                         })
                     });
+            // Type navigation targets the declaration of the outer type. Keep
+            // applied arguments intact for overload resolution and other queries.
+            let typed = r["operation"] == "typeDefinition";
+            let declared_owner = if typed {
+                source
+                    .type_at(index)
+                    .and_then(|ty| crate::java::applied(ty).map(|(owner, _)| owner))
+            } else {
+                None
+            };
             for (uri, f) in visible() {
                 if uri.ends_with(".xml") != to_xml {
                     continue;
@@ -934,9 +944,8 @@ impl Provider {
                         |kind: &str| matches!(kind, "class" | "interface" | "enum" | "record");
                     let type_link = (hit.kind == "type" && declared_type(x.kind))
                         || (x.kind == "type" && declared_type(hit.kind));
-                    let typed = r["operation"] == "typeDefinition";
                     if typed
-                        && (source.type_at(index).map(String::as_str) == Some(x.owner.as_ref())
+                        && (declared_owner == Some(x.owner.as_ref())
                             || hit.kind == "type" && hit.owner == x.owner)
                         && matches!(x.kind, "class" | "record" | "enum" | "interface")
                         || r["operation"] == "implementation"
