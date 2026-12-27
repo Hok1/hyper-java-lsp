@@ -2211,3 +2211,110 @@ fn enum_members_after_constants_keep_one_indent_and_valid_selections() {
     assert_eq!(denied.status, Status::Stale);
     assert!(denied.items.is_empty());
 }
+
+#[test]
+fn string_fix_respects_shadowed_java_and_utf16_ranges() {
+    let src = concat!(
+        "class Caller { Api api;\r\n",
+        "void blocked(Long id, Object java) { api.run(id); }\r\n",
+        "void local(Long id) { Object java = null; api.run(id); }\r\n",
+        "void nested(Long id) { java.util.function.Consumer<Object> f = java -> api.run(id); }\r\n",
+        "void loop(Long id, Object[] xs) { for (Object java : xs) api.run(id); }\r\n",
+        "void pattern(Long id, Object o) { if(o instanceof String java) api.run(id); }\r\n",
+        "void resource(Long id) throws Exception { try (AutoCloseable java = null) { api.run(id); }\r\n",
+        "finally { /* safe */ api.run(id); } }\r\n",
+        "void ok(Long id) { String s = \"\u{1f600} java\"; /* java */ api.run(id); }\r\n",
+        "}"
+    );
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, src),
+        saved(API, "interface Api {void run(String id);}"),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "check",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let report = query(Action::Diagnostics(Scope::File));
+    assert_eq!(report.items.len(), 8);
+    for item in report.items {
+        let Entry::Diagnostic {
+            id,
+            location,
+            fix_ids,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        let fix = query(Action::CodeActions {
+            diagnostic_id: id,
+            range: location.range,
+        });
+        assert_eq!(fix.status, Status::Partial);
+        if location.range.start.line < 7 {
+            assert!(
+                fix_ids.is_empty() && fix.items.is_empty(),
+                "unsafe fix on line {}",
+                location.range.start.line
+            );
+        } else {
+            let [Entry::CodeAction { id, edits, .. }] = &fix.items[..] else {
+                panic!()
+            };
+            assert_eq!(&fix_ids, std::slice::from_ref(id));
+            assert_eq!(
+                apply_edits(src, edits).unwrap(),
+                if location.range.start.line == 7 {
+                    src.replace(
+                        "/* safe */ api.run(id)",
+                        "/* safe */ api.run(java.lang.String.valueOf(id))",
+                    )
+                } else {
+                    src.replace(
+                        "/* java */ api.run(id)",
+                        "/* java */ api.run(java.lang.String.valueOf(id))",
+                    )
+                }
+            );
+        }
+    }
+
+    for caller in [
+        "class Caller { static class java {} Api api; void f(Long id){api.run(id);} }",
+        "class Caller { Api api; <java> void f(Long id){api.run(id);} }",
+        "import static lib.Constants.java; class Caller { Api api; void f(Long id){api.run(id);} }",
+    ] {
+        rt.apply(&[
+            saved(USE, caller),
+            saved(
+                "file:///fixture/Constants.java",
+                "package lib; public class Constants { public static Object java; }",
+            ),
+        ])
+        .unwrap();
+        let report = query(Action::Diagnostics(Scope::File));
+        assert!(
+            matches!(&report.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.is_empty()),
+            "{caller}: {:?}",
+            report.items
+        );
+    }
+}

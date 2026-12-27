@@ -714,6 +714,7 @@ impl EditorProvider for JavaProvider {
                 )?;
             }
             let explicit = std::cell::OnceCell::new();
+            let shadows = std::cell::OnceCell::new();
             for (call, list, ordinal) in
                 selected.into_iter().zip(&matches).flat_map(|(call, list)| {
                     let n = if diagnostics { call.args.len() } else { 1 };
@@ -870,7 +871,8 @@ impl EditorProvider for JavaProvider {
                                 }
                             }
                         }
-                        let Some((arg, arg_span)) = argument(&snap.text, &unit, call, ordinal)
+                        let Some((arg, arg_span, offset)) =
+                            argument(&snap.text, &unit, call, ordinal)
                         else {
                             continue;
                         };
@@ -886,7 +888,14 @@ impl EditorProvider for JavaProvider {
                         let fix = format!("java.valueOf:{id}");
                         let edit = (expected == "String")
                             .then(|| string_conversion(arg, arg_span))
-                            .flatten();
+                            .flatten()
+                            .filter(|_| {
+                                let scopes = shadows.get_or_init(|| java_bindings(&snap.text, c));
+                                scopes.as_ref().is_some_and(|scopes| {
+                                    let i = scopes.partition_point(|scope| scope.start <= offset);
+                                    i == 0 || scopes[i - 1].end <= offset
+                                })
+                            });
                         if let Action::CodeActions {
                             diagnostic_id,
                             range: requested,
@@ -946,7 +955,7 @@ fn argument<'a>(
     unit: &Unit,
     call: &Site,
     ordinal: usize,
-) -> Option<(&'a str, Range)> {
+) -> Option<(&'a str, Range, usize)> {
     let site = unit.sites.iter().position(|s| std::ptr::eq(s, call))?;
     let index = unit
         .arguments
@@ -962,8 +971,144 @@ fn argument<'a>(
             start: hyper_lsp_core::position(text, offset).ok()?,
             end: hyper_lsp_core::position(text, offset + arg.len()).ok()?,
         },
+        offset,
     ))
 }
+// A variable named java changes the meaning of java.lang.String in an
+// expression. Only inspect syntax for a possible binding, once per source
+// with an actionable diagnostic. Ordinary java.* imports need no extra tree.
+fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut names = text
+        .match_indices("java")
+        .filter(|(i, _)| !text[*i + 4..].starts_with('.'))
+        .peekable();
+    if names.peek().is_none() {
+        return Some(Vec::new());
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(text, None)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut scopes = Vec::new();
+    for (at, _) in names {
+        if c.cancelled() {
+            return None;
+        }
+        let id = tree
+            .root_node()
+            .named_descendant_for_byte_range(at, at + 4)?;
+        if !matches!(id.kind(), "identifier" | "type_identifier") || id.byte_range() != (at..at + 4)
+        {
+            continue;
+        }
+        let decl = id.parent()?;
+        if decl.kind() == "type_parameter" {
+            // type_parameter -> type_parameters -> declaring method or type
+            scopes.push(decl.parent()?.parent()?.byte_range());
+            continue;
+        }
+        if matches!(
+            decl.kind(),
+            "class_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "annotation_type_declaration"
+        ) && crate::field(decl, "name") == Some(id)
+        {
+            let enclosing = decl.parent()?;
+            let mut range = enclosing.byte_range();
+            if enclosing.kind() == "block" {
+                range.start = at;
+            }
+            scopes.push(range);
+            continue;
+        }
+        let lambda = match decl.kind() {
+            "inferred_parameters" => decl.parent(),
+            "lambda_expression" if crate::field(decl, "parameters") == Some(id) => Some(decl),
+            _ => None,
+        };
+        if let Some(lambda) = lambda {
+            scopes.push(crate::field(lambda, "body")?.byte_range());
+            continue;
+        }
+        // An explicit import named java may also displace the package.
+        if decl.kind() == "scoped_identifier"
+            && decl
+                .parent()
+                .is_some_and(|node| node.kind() == "import_declaration")
+            && crate::field(decl, "name") == Some(id)
+        {
+            scopes.push(tree.root_node().byte_range());
+            break;
+        }
+        // Pattern flow can extend after an early return. Conservatively
+        // withhold fixes through the enclosing block from the binding.
+        let pattern = matches!(
+            decl.kind(),
+            "instanceof_expression" | "type_pattern" | "record_pattern_component"
+        );
+        if !pattern
+            && (crate::field(decl, "name") != Some(id)
+                || !matches!(
+                    decl.kind(),
+                    "formal_parameter"
+                        | "catch_formal_parameter"
+                        | "variable_declarator"
+                        | "enhanced_for_statement"
+                        | "resource"
+                        | "enum_constant"
+                ))
+        {
+            continue;
+        }
+        if decl.kind() == "enhanced_for_statement" {
+            scopes.push(crate::field(decl, "body")?.byte_range());
+            continue;
+        }
+        let mut scope = decl.parent()?;
+        let local = scope.kind() == "local_variable_declaration";
+        while !matches!(
+            scope.kind(),
+            "block"
+                | "constructor_body"
+                | "method_declaration"
+                | "constructor_declaration"
+                | "class_body"
+                | "enum_body"
+                | "record_declaration"
+                | "lambda_expression"
+                | "catch_clause"
+                | "for_statement"
+                | "try_with_resources_statement"
+                | "program"
+        ) {
+            scope = scope.parent()?;
+        }
+        let mut range = scope.byte_range();
+        if local || pattern || decl.kind() == "resource" {
+            range.start = at;
+        }
+        if decl.kind() == "resource" {
+            range.end = crate::field(scope, "body")?.end_byte();
+        }
+        scopes.push(range);
+    }
+    scopes.sort_unstable_by_key(|scope| scope.start);
+    // Prefix maxima make a single binary search sufficient even for nested scopes.
+    let mut end = 0;
+    for scope in &mut scopes {
+        end = end.max(scope.end);
+        scope.end = end;
+    }
+    Some(scopes)
+}
+
 // Offer an explicit conversion only for a single plain identifier, never
 // rewrite an expression, a comment, or text from another document.
 fn string_conversion(arg: &str, range: Range) -> Option<Edit> {
