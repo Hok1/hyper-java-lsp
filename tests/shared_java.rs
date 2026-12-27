@@ -338,3 +338,53 @@ fn unresolved_overloads_and_deleted_dependency() {
     assert_eq!(page.status, Status::Partial);
     assert_eq!(j.parses(), n);
 }
+
+#[test]
+fn spring_expressions_are_candidates_on_either_side_of_the_join() {
+    use serde_json::json;
+    let text = r#"@RequestMapping(path={"/api","/api/#{tenant.prefix}"})
+class Brand {
+    @GetMapping(path={"/{id}", "/#{settings.action}", "/${action}"})
+    void get() {}
+}"#;
+    let (rt, java) = setup();
+    rt.apply(&[saved(URI, text)]).unwrap();
+    let (p, h) = open(&rt, &java, "S");
+    let mut query = json!({"contract":"H1","operation":"routes","query":"/api","workspaceId":"W","sessionId":"S","revision":h.revision(),"requestId":"r"});
+    let req = serde_json::from_value(query.clone()).unwrap();
+    let routes = p.routes(&h, &req, &Cancellation::default()).unwrap();
+    assert_eq!(java.parses(), 1);
+    let expected = [
+        ("/api/{id}", Confidence::Exact),
+        ("/api/#{tenant.prefix}/{id}", Confidence::Inferred),
+        ("/api/#{settings.action}", Confidence::Inferred),
+        (
+            "/api/#{tenant.prefix}/#{settings.action}",
+            Confidence::Inferred,
+        ),
+        ("/api/${action}", Confidence::Inferred),
+        ("/api/#{tenant.prefix}/${action}", Confidence::Inferred),
+    ];
+    assert_eq!(routes.len(), expected.len());
+    let legacy =
+        hyper_java_lsp::create_provider("W", 1, "file:///fixture/", &json!({"Brand.java":text}))
+            .unwrap();
+    query["revision"] = json!(1);
+    query["limit"] = json!(2);
+    for pair in expected.chunks(2) {
+        let page = legacy.query(&query);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), pair.len());
+        for (item, (path, confidence)) in items.iter().zip(pair) {
+            assert_eq!(item["path"], *path);
+            assert_eq!(item["confidence"], json!(confidence), "{path}");
+        }
+        query["cursor"] = page["nextCursor"].clone();
+    }
+    assert!(query["cursor"].is_null());
+    for (route, (path, confidence)) in routes.iter().zip(expected) {
+        assert_eq!(route.method, "GET");
+        assert_eq!(route.path, path);
+        assert_eq!(route.confidence, confidence, "{path}");
+    }
+}
