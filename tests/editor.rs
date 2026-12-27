@@ -1622,7 +1622,7 @@ fn generic_argument_across_files() {
 
 #[test]
 fn package_types_are_not_java_lang_scalars() {
-    let src = "package app; import lib.Api; class Caller { Api<String> text; Api<java.lang.String> explicit; void f(Long id){ text.put(id); explicit.put(id); } }";
+    let src = "package app; import lib.Api; class Caller { Api<String> text; Api<java.lang.String> explicit; void f(Long id, java.lang.Long num){ text.put(id); explicit.put(num); } }";
     let api = "package lib; public interface Api<T> { void put(T value); }";
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
