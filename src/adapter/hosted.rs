@@ -842,7 +842,7 @@ mod projection_tests {
             ("@lombok.Data class Clock {long time;}", true),
             ("@Deprecated class Clock {long getTime(){return 0;}}", true),
         ] {
-            let unit = parse(&mut parser, source).unwrap();
+            let unit = parse(&mut parser, source);
             assert!(!unit.syntax_gap);
             assert_eq!(
                 method_target(unit, &scan.name, &scan.owner, Operation::Definition).is_some(),
