@@ -234,14 +234,33 @@ impl Modules {
     pub fn both_modeled(&self, src: &str, dst: &str) -> bool {
         self.locate(src).is_some() && self.locate(dst).is_some()
     }
+    // One fixed declaration per reverse query. Within a module, visibility
+    // depends on the caller's test scope, not the individual source file.
+    // Use the actual module root, since coordinates need not be unique.
+    pub fn callers_of<'a>(&'a self, dst: &'a str) -> impl FnMut(&'a str) -> bool + 'a {
+        let mut answers = HashMap::new();
+        let target = self.locate(dst);
+        move |src| {
+            let (Some((start, caller)), Some((end, path))) = (self.locate(src), target) else {
+                return true;
+            };
+            let root = &src[..src.len() - caller.len()];
+            let testing = caller.starts_with("src/test/");
+            *answers
+                .entry((root, testing))
+                .or_insert_with(|| self.can_reach(start, testing, end, path))
+        }
+    }
     pub fn visible(&self, src: &str, dst: &str) -> bool {
         let (Some((start, caller)), Some((end, target))) = (self.locate(src), self.locate(dst))
         else {
             return true;
         };
+        self.can_reach(start, caller.starts_with("src/test/"), end, target)
+    }
+    fn can_reach(&self, start: &Module, testing: bool, end: &Module, target: &str) -> bool {
         #[cfg(test)]
         crate::route_probe::SCOPE_CHECKS.with(|n| n.set(n.get() + 1));
-        let testing = caller.starts_with("src/test/");
         if target.starts_with("src/test/java/") {
             return (std::ptr::eq(start, end) && testing)
                 || start
