@@ -2318,3 +2318,91 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         );
     }
 }
+
+#[test]
+fn chained_generic_receiver_does_not_offer_factory_overloads() {
+    let src = "package app; import facade.Gateway; class Caller { Gateway g;\r\n void f(Long id){ /* \u{1f600} */ g.box().find(id); } }";
+    let gateway = "package facade; import repo.Box; public class Gateway { public Box<Long> box(){return null;} public void find(Long id){} public void finish(){} }";
+    let target = "file:///fixture/Box.java";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, src),
+        saved(API, gateway),
+        saved(
+            target,
+            "package repo; public interface Box<T> { String find(String s); T find(T id); }",
+        ),
+        saved(
+            "file:///fixture/Other.java",
+            "package fake; public interface Box<T> { T find(T id); }",
+        ),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = |delta| position(src, src.find("find").unwrap() + delta).unwrap();
+    let request = |action| {
+        e.query(
+            "chain",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            action,
+            1,
+        )
+    };
+    let c = Cancellation::default();
+    let hover = || e.run(request(Action::Hover(at(1))), &c);
+    let help = || e.run(request(Action::SignatureHelp(at(5))), &c);
+    let complete = || {
+        e.run(
+            request(Action::Completion {
+                position: at(2),
+                trigger: None,
+            }),
+            &c,
+        )
+    };
+    let old = hover();
+    assert!(
+        matches!(&old.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==target && signature=="find(Long)"),
+        "{:?}",
+        old.items
+    );
+    assert!(
+        matches!(&help().items[..],[Entry::SignatureHelp{signatures,active_signature,active_parameter:Some(0)}] if signatures==&["find(String)","find(Long)"] && *active_signature==1)
+    );
+    let first = complete();
+    assert!(
+        matches!(&first.items[..],[Entry::Completion{label,replace,..}] if label=="find(String)" && replace.range.start==at(0) && replace.range.end==at(4))
+    );
+    let last = e.run(first.next.unwrap(), &c);
+    assert!(matches!(&last.items[..],[Entry::Completion{label,..}] if label=="find(Long)"));
+    assert!(last.next.is_none());
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(
+        e.run(complete().next.unwrap(), &cancelled).status,
+        Status::Cancelled
+    );
+    let next = complete().next.unwrap();
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: gateway.replace("Box<Long>", "Missing").into(),
+    }])
+    .unwrap();
+    assert_eq!(e.revalidate(&old, &c), Err(Status::Stale));
+    assert_eq!(e.run(next, &c).status, Status::Stale);
+    for page in [hover(), help(), complete()] {
+        assert_eq!(page.status, Status::Partial);
+        assert!(page.items.is_empty());
+    }
+}
