@@ -204,6 +204,10 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                 continue;
             }
         }
+        #[cfg(test)]
+        if n.kind() == "identifier" {
+            crate::route_probe::IDENTIFIER_DISPATCH.with(|n| n.set(n.get() + 1));
+        }
         let name = field(n, "name");
         if n.kind() == "type_parameter"
             && let Some(id) = n.named_child(0)

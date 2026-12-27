@@ -362,3 +362,16 @@ fn duplicate_coordinates_do_not_share_local_test_sources() {
         "file:///fixture/second/src/test/java/Local.java"
     );
 }
+
+thread_local! {pub(crate) static IDENTIFIER_DISPATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[test]
+fn repeated_identifier_leaves_need_no_separate_dispatch() {
+    let calls = "t.work();".repeat(512);
+    let docs = json!({"C.java":format!("class C {{ T t; void run() {{ {calls} }} }}"), "T.java":"class T { void work() {} }"});
+    IDENTIFIER_DISPATCH.set(0);
+    let p = crate::create_provider("W", 1, "file:///fixture/", &docs).unwrap();
+    let page=p.query(&json!({"contract":"H1","requestId":"r","workspaceId":"W","sessionId":"S","revision":1,"operation":"definition","document":{"uri":"file:///fixture/C.java","version":1},"position":{"line":0,"character":docs["C.java"].as_str().unwrap().rfind("work").unwrap()},"limit":1}));
+    assert_eq!(page["status"], "ok", "{page}");
+    assert_eq!(page["items"][0]["uri"], "file:///fixture/T.java");
+    assert_eq!(IDENTIFIER_DISPATCH.get(), 0);
+}
