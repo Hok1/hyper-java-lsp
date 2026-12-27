@@ -1575,10 +1575,14 @@ fn verified_sqlite_method_targets_are_reauthorized_and_released() {
         assert_eq!(rt.cache_stats().unwrap().hits, 2);
     }
     assert!(budget.in_use() > base);
-    assert!(query(&java, &s, None).items.is_empty());
-    assert!(query(&java, &s, Some(changed)).items.is_empty());
+    let empty = |page: Page| {
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert!(page.complete && page.items.is_empty() && page.next_cursor.is_none());
+    };
+    empty(query(&java, &s, None));
+    empty(query(&java, &s, Some(changed)));
     assert_eq!(java.parses(), 1);
-    assert!(query(&java, &s, Some(changed)).items.is_empty());
+    empty(query(&java, &s, Some(changed)));
     assert_eq!(java.parses(), 1);
     println!(
         "verified Java targets hot={} peak={}",
@@ -1588,7 +1592,7 @@ fn verified_sqlite_method_targets_are_reauthorized_and_released() {
     drop(s);
     assert_eq!(budget.in_use(), base);
     let s = rt.session("S").unwrap();
-    assert!(query(&java, &s, Some(changed)).items.is_empty());
+    empty(query(&java, &s, Some(changed)));
     assert_eq!(java.parses(), 1);
     let old = s.handle_with_files(Arc::new(Files));
     rt.try_revoke().unwrap();
