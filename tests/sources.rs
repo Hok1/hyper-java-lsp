@@ -21,6 +21,20 @@ fn explicit_jar_is_query_local() {
     assert_eq!(result["items"][0]["confidence"], "inferred");
     assert_eq!(result["items"][0]["uri"], uri);
     assert_eq!(result["items"][0]["range"]["start"]["character"], 41);
+    for (operation, col) in [("typeDefinition", 30), ("hover", 44)] {
+        let mut query = r.clone();
+        query["operation"] = json!(operation);
+        query["position"]["character"] = json!(col);
+        let page = p.query_with_source(&query, uri, &bytes, 4096).unwrap();
+        assert_eq!(page["status"], "partial");
+        assert_eq!(page["items"][0]["confidence"], "inferred", "{page}");
+        if operation == "hover" {
+            assert_eq!(page["items"][0]["text"], "lib.Api.run()");
+        } else {
+            assert_eq!(page["items"][0]["uri"], uri);
+        }
+        assert!(p.query_with_source(&query, uri, &[], 4096).is_err());
+    }
     assert!(p.query_with_source(&r, uri, &bytes, 8).is_err());
     assert!(
         p.query_with_source(
