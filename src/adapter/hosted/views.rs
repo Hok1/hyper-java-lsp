@@ -174,7 +174,21 @@ pub(super) fn from_tree(
             .clone()
             .unwrap_or_else(|| format!("{}#{}", f.doc.uri, f.pkg));
         let symbol_id = format!("{owner}/{kind}:{}", signature.as_ref().unwrap_or(&name));
-        if !ids.insert(symbol_id.clone()) || symbol_id.len() > 4096 {
+        // Bound the owner copied into every descendant. Only the opaque ID
+        // is compacted, never the declaration name, signature or selection.
+        let symbol_id = if symbol_id.len() > 4096 {
+            // Stable FNV-1a 128 over the entire qualified ID. The same
+            // per-file duplicate guard below rejects collisions as gaps.
+            let key = symbol_id
+                .bytes()
+                .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, byte| {
+                    (h ^ u128::from(byte)).wrapping_mul(0x1000000000000000000013b)
+                });
+            format!("@java:{key:032x}")
+        } else {
+            symbol_id
+        };
+        if !ids.insert(symbol_id.clone()) {
             f.gap = true;
             continue;
         }
