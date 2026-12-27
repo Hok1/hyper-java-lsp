@@ -356,6 +356,12 @@ impl HostedProvider for JavaProvider {
             return Err(Status::Unsupported);
         }
         if let Some(shared) = &self.shared {
+            // file_facts checks the requested session on manifest handles.
+            // Session::view alone is bound to the owner, not the caller.
+            if !h.has_manifest() {
+                h.read(&s.session_id, &s.document.uri)
+                    .map_err(|_| Status::Error)?;
+            }
             if s.visible.is_none() {
                 return shared.structure_page(h, q, c);
             }
