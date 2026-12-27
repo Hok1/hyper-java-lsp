@@ -2218,6 +2218,8 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         "class Caller { Api api;\r\n",
         "void blocked(Long id, Object java) { api.run(id); }\r\n",
         "void local(Long id) { Object java = null; api.run(id); }\r\n",
+        "void nested(Long id) { java.util.function.Consumer<Object> f = java -> api.run(id); }\r\n",
+        "void loop(Long id, Object[] xs) { for (Object java : xs) api.run(id); }\r\n",
         "void ok(Long id) { String s = \"\u{1f600} java\"; /* java */ api.run(id); }\r\n",
         "}"
     );
@@ -2248,7 +2250,7 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         )
     };
     let report = query(Action::Diagnostics(Scope::File));
-    assert_eq!(report.items.len(), 3);
+    assert_eq!(report.items.len(), 5);
     for item in report.items {
         let Entry::Diagnostic {
             id,
@@ -2264,7 +2266,7 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
             range: location.range,
         });
         assert_eq!(fix.status, Status::Partial);
-        if location.range.start.line < 3 {
+        if location.range.start.line < 5 {
             assert!(
                 fix_ids.is_empty() && fix.items.is_empty(),
                 "unsafe fix on line {}",
