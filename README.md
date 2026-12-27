@@ -83,7 +83,7 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 
 ### Java editor.v1 首批源代码能力
 
-锁定 Core 3876c56f11deab65f8e7d95dd2940c8040a31fe2。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
+锁定 Core 2e88061b19c1fad6585d2cd3a5ea0c49914c9f97。对同一个 JavaFacts::provider(session) 调用 attach 后，将返回的 Handle、同会话 ID、宿主代次回调和 Some(&provider) 交给 editor::Editor::new。保留绑定跨页使用，返回补丁前检查 revalidate 和宿主当前授权、版本及选区。示例见 tests/editor.rs。
 
 支持显式源码成员补全、调用参数签名及嵌套、多行实参位置、唯一声明悬停、逐参数互不兼容的常见 Java 最终引用类型诊断和用户选择的字符串转换建议。仅对简单标识符提供转换，null 会转为字符串 "null"。Java 不直接写文件。未完成的成员访问使用临时语法探测。宿主尚未提供完整清单时，当前可见源文件不能代表项目完整覆盖。此阶段返回 Partial，不应将空列表解释为零问题。对可见源码中的顶层类型提供补全和同文档导入，名称冲突时使用全限定名。对具有唯一可见直接父类的自身调用，支持 public 和 protected 方法的悬停及签名提示。子类同名声明优先，未证明的继承重载不作诊断。Java 私有提取版本 9 会重建旧事实。外部依赖、继承重载、复杂表达式仍需后续覆盖。
 
