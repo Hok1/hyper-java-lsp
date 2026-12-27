@@ -714,10 +714,10 @@ mod projection_tests {
     struct Project;
     impl WorkspaceFiles for Project {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-            for i in 0..128 {
-                f(&format!("file:///fixture/F{i}.java"))?;
-            }
             f(IMPL)?;
+            for i in 0..128 {
+                f(&format!("file:///fixture/F{i:03}.java"))?;
+            }
             f(API)?;
             f(CALLER)
         }
