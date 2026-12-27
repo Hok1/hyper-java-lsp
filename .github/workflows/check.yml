@@ -7,12 +7,23 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - run: cargo fetch --locked
       - shell: pwsh
         run: |
-          $events = cargo test --release --all-features --locked --offline --test manifest --no-run --message-format=json
+          foreach ($variant in @('base','candidate')) {
+            if ($variant -eq 'base') {git restore --source=4892f8f8667dba331c69980fce9ddf23ba319bbf -- src}
+            else {git restore --source=HEAD -- src}
+            if ($LASTEXITCODE) {exit $LASTEXITCODE}
+            $events = cargo test --release --all-features --locked --offline --test manifest --no-run --message-format=json
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
           $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
+            Copy-Item -LiteralPath $exe -Destination "$env:RUNNER_TEMP/$variant.exe"
+          }
+          foreach ($variant in @('base','candidate','candidate','base')) {
+          Write-Output "MEASURE variant=$variant"
+          $exe = "$env:RUNNER_TEMP/$variant.exe"
           foreach ($mode in @('direct','one','distinct','fluent','missing')) {
             $env:PROBE = $mode
             $p = Start-Process -FilePath $exe -ArgumentList '--exact','chain_cost','--nocapture' -PassThru -NoNewWindow
@@ -24,4 +35,5 @@ jobs:
             }
             Write-Output "MEASURE $mode sampled_peak_ws_bytes=$peak"
             if ($p.ExitCode) {exit $p.ExitCode}
+          }
           }

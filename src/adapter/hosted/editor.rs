@@ -327,7 +327,8 @@ impl EditorProvider for JavaProvider {
                     return Ok(Some(owner));
                 };
                 via_chain = true;
-                for step in steps.iter().rev() {
+                let mut steps = steps.iter().rev();
+                while let Some(mut step) = steps.next() {
                     // Arity alone cannot select a parameterized overload.
                     if step.arity != 0 {
                         return Ok(None);
@@ -371,10 +372,29 @@ impl EditorProvider for JavaProvider {
                     let file = shared
                         .declarations(h, &q.session_id, doc, c)
                         .map_err(status)?;
-                    let Some(ty) = file.chained_return(&owner, &step.name, &text) else {
-                        return Ok(None);
-                    };
-                    owner = ty.into();
+                    // An immutable manifest proves this owner unique for the
+                    // current revision. Only consecutive steps returning that
+                    // exact instantiated type can use the same declaration.
+                    loop {
+                        let Some(ty) = file.chained_return(&owner, &step.name, &text) else {
+                            return Ok(None);
+                        };
+                        if ty != owner.as_ref() || !h.has_manifest() {
+                            owner = ty.into();
+                            break;
+                        }
+                        let Some(next) = steps.next() else { break };
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        if h.revision() != q.revision {
+                            return Err(Status::Stale);
+                        }
+                        if next.arity != 0 {
+                            return Ok(None);
+                        }
+                        step = next;
+                    }
                 }
                 Ok(Some(owner))
             };
