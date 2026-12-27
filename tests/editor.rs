@@ -1904,6 +1904,16 @@ fn import_keeps_existing_simple_type_bindings() {
         choose_type(src, api, "Str", "custom.String"),
         src.replace("Str next", "custom.String next")
     );
+    let imported = "package app; import custom.String; class Caller { String original; Str next; }";
+    assert_eq!(
+        choose_type(imported, api, "Str", "custom.String"),
+        imported.replace("Str next", "String next")
+    );
+    let qualified = "package app;\nclass Caller { java.lang.String original; Str next; }";
+    assert_eq!(
+        choose_type(qualified, api, "Str", "custom.String"),
+        "package app;\nimport custom.String;\nclass Caller { java.lang.String original; String next; }"
+    );
 }
 
 #[test]
