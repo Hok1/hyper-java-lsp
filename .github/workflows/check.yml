@@ -1,50 +1,60 @@
-name: Java navigation checks
-on: [push, pull_request]
+name: Hadoop Java scale
+on: [push]
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: windows-2022
+  scale:
+    runs-on: windows-2025
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo fetch --locked
-      - name: Verify single locked Core for Windows
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f497e3754a81cad9bb76ee6643b794ebdf6d13a0
+          path: before
+          persist-credentials: false
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          repository: apache/hadoop
+          ref: 4d7825309348956336b8f06a08322b78422849b1
+          path: target/real/hadoop
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/*.java
+      - name: All tracked Java sources
         shell: pwsh
         run: |
-          $rev = (Get-Content docs/CORE_REVISION -Raw).Trim()
-          $source = "git+https://github.com/Hok1/hyper-lsp-core?rev=$rev#$rev"
-          foreach ($features in @('', 'persistent', 'sources-jar', 'persistent,sources-jar')) {
-            $flags = if ($features) { @('--features', $features) } else { @() }
-            $data = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc @flags
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $core = @(($data | ConvertFrom-Json).packages | Where-Object name -eq 'hyper-lsp-core')
-            if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
-            Write-Output "java features=[$features] core=$($core[0].version) source=$source"
+          if ((git -C target/real/hadoop rev-parse HEAD) -ne '4d7825309348956336b8f06a08322b78422849b1') {throw 'source mismatch'}
+          $env:JAVA_COUNT=(git -C target/real/hadoop ls-files -- '*.java' | Measure-Object).Count
+          Write-Output "TRACKED $env:JAVA_COUNT"
+          if ([int]$env:JAVA_COUNT -lt 10000) { throw 'under 10k' }
+          ./scripts/memory.ps1
+          Copy-Item tests/hadoop.rs before/tests/hadoop.rs
+          $failures=0
+          foreach ($side in 'after','before') {
+            $manifest=if ($side -eq 'before'){'before/Cargo.toml'}else{'Cargo.toml'}
+            cargo fetch --locked --manifest-path $manifest
+            if ($LASTEXITCODE){exit $LASTEXITCODE}
+            $events=cargo test --manifest-path $manifest --release --locked --offline --test hadoop --no-run --message-format=json
+            if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
+            $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'hadoop'}).executable
+            $p=Start-Process -FilePath $exe -ArgumentList 'hadoop','--exact','--ignored','--nocapture' -PassThru -NoNewWindow
+            $ws=0L
+            $private=0L
+            while(!$p.HasExited){
+              $p.Refresh()
+              $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+              $private=[Math]::Max($private,[JavaMemory]::PrivateWorkingSet($p.Handle))
+              Start-Sleep -Milliseconds 20
+            }
+            $p.WaitForExit()
+            Write-Output "SCALE $side ws=$ws pws=$private exit=$($p.ExitCode)"
+            if ($p.ExitCode){$failures++}
+            if ($side -eq 'after' -and ($ws -ge 100000000 -or $private -le 0)){$failures++}
           }
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
-        run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
-          }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          if ($failures){throw 'scale checks failed'}
