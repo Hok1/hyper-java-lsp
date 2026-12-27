@@ -1404,6 +1404,10 @@ fn test_static_import_competition_is_partial_for_both_owners() {
 fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Wide(String, AtomicBool);
+    const MID: &str = "file:///fixture/Mid.java";
+    const A: &str = "file:///fixture/StaticA.java";
+    const B: &str = "file:///fixture/StaticB.java";
+    const TEST: &str = "file:///fixture/src/test/java/Calls.java";
     const TYPE: &str = "file:///fixture/ZZUser.java";
     const CALLER: &str = "file:///fixture/ZZCaller.java";
     const BROKEN: &str = "file:///fixture/ZZIncomplete.java";
@@ -1413,19 +1417,27 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
                 f(&format!("file:///fixture/A0{i:03}.java"))?;
             }
             f(API)?;
+            f(MID)?;
+            f(A)?;
+            f(B)?;
             f(IMPL)?;
             f(CALLER)?;
             f(BROKEN)?;
-            f(TYPE)
+            f(TYPE)?;
+            f(TEST)
         }
         fn read(&self, u: &str) -> Result<Arc<str>> {
             if u == TYPE && self.1.load(Ordering::Relaxed) {
                 return Err(Error::Denied);
             }
             Ok(match u{
+                MID=>"package p; interface Mid extends Api {}".into(),
+                A=>"package p; public class StaticA { public static void load(){} }".into(),
+                B=>"package p; public class StaticB { public static void load(){} }".into(),
+                TEST=>"import static p.StaticA.load; import static p.StaticB.load; class Calls { void go(){load();} }".into(),
                 TYPE=>"package p; import lombok.Getter; @Getter class User { String name; }".into(),
                 API=>"package p; interface Api { long run(); long run(Long arg); }".into(),
-                IMPL=>"package p; class Z implements Api { public long run(){return 0;} public long run(Long arg){return 1;} }".into(),
+                IMPL=>"package p; class Z implements Mid { public long run(){return 0;} public long run(Long arg){return 1;} }".into(),
                 CALLER=>"package p; class Caller { User user; String lookup(){return user.getName();} Api api; long test(Long n){api.run(n); return api.run();} }".into(),
                 BROKEN=>"class Draft { void open(".into(),
                 _ if u.starts_with("file:///fixture/A0")=>self.0.as_str().into(),
@@ -1490,6 +1502,23 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         page.items[0].range.start.character,
         files.read(TYPE).unwrap().find("name;").unwrap() as u32
     );
+    for uri in [A, B] {
+        let mut refs = request(
+            &h,
+            "references",
+            0,
+            files.read(uri).unwrap().find("load()").unwrap() as u32,
+        );
+        refs.document.as_mut().unwrap().uri = uri.into();
+        let ambiguous = collect(&p, &h, &refs, &c);
+        assert!(
+            ambiguous.items.is_empty() && !ambiguous.complete,
+            "{ambiguous:?}"
+        );
+        assert_eq!(ambiguous.status, Status::Partial);
+        assert!(ambiguous.reason.as_deref().unwrap().contains("test calls"));
+    }
+
     files.1.store(true, Ordering::Relaxed);
     let page = collect(&p, &h, &query, &c);
     assert!(
