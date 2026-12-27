@@ -1271,3 +1271,130 @@ fn fluent_chain_reuses_only_the_current_proven_owner() {
         }
     }
 }
+
+struct Sources(std::collections::BTreeMap<&'static str, &'static str>);
+impl WorkspaceFiles for Sources {
+    fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        for uri in self.0.keys() {
+            f(uri)?
+        }
+        Ok(())
+    }
+    fn read(&self, uri: &str) -> Result<Arc<str>> {
+        self.0.get(uri).map(|&s| s.into()).ok_or(Error::Denied)
+    }
+}
+#[test]
+fn production_method_finds_authorized_test_callers_by_reverse_visibility() {
+    check_test_scope(false);
+    check_test_scope(true);
+}
+fn check_test_scope(with_shadow: bool) {
+    const CLOCK: &str = "file:///fixture/lib/src/main/java/p/Clock.java";
+    const FIRST: &str = "file:///fixture/app/src/test/java/p/AppTest.java";
+    const LAST: &str = "file:///fixture/lib/src/test/java/p/ControlledClock.java";
+    let mut files = Sources(std::collections::BTreeMap::from([
+        (
+            "file:///fixture/app/pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>test</scope></dependency></dependencies></project>",
+        ),
+        (
+            "file:///fixture/lib/pom.xml",
+            "<project><groupId>g</groupId><artifactId>lib</artifactId></project>",
+        ),
+        (
+            "file:///fixture/unrelated/pom.xml",
+            "<project><groupId>g</groupId><artifactId>unrelated</artifactId></project>",
+        ),
+        (
+            "file:///fixture/shadow/pom.xml",
+            "<project><groupId>g</groupId><artifactId>shadow</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>",
+        ),
+        (
+            "file:///fixture/shadow/src/test/java/p/Clock.java",
+            "package p; interface Clock { long getTime(); }",
+        ),
+        (
+            "file:///fixture/shadow/src/test/java/p/Local.java",
+            "package p; class Local { Clock clock; long now(){return clock.getTime();} }",
+        ),
+        (
+            CLOCK,
+            "package p; public interface Clock { long getTime(); long getTime(Long n); }",
+        ),
+        (
+            FIRST,
+            "package p; class AppTest { Clock clock; long now(Long n){clock.getTime(n);return clock.getTime();} }",
+        ),
+        (
+            LAST,
+            "package p; class ControlledClock { Clock actualClock; long now(){return actualClock.getTime();} }",
+        ),
+        (
+            "file:///fixture/unrelated/src/test/java/p/Other.java",
+            "package p; class Other { Clock clock; long now(){return clock.getTime();} }",
+        ),
+    ]));
+    if !with_shadow {
+        files.0.retain(|uri, _| !uri.contains("/shadow/"));
+        files.0.insert(
+            "file:///fixture/lib/src/test/java/p/Broken.java",
+            "package p; class Broken {void incomplete(",
+        );
+    }
+    let at = files.read(CLOCK).unwrap().find("getTime").unwrap() as u32;
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let p = JavaFacts::install(&rt, 4_000_000)
+        .unwrap()
+        .provider_with_files(rt.session("S").unwrap(), Arc::new(files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let mut q = request(&h, "references", 0, at);
+    q.document.as_mut().unwrap().uri = CLOCK.into();
+    for uri in [FIRST, LAST] {
+        let page = collect(&p, &h, &q, &Cancellation::default());
+        assert_eq!(page.items.len(), 1, "{page:?}");
+        assert_eq!(page.items[0].uri, uri);
+        let text = h.read("S", uri).unwrap().text;
+        assert_eq!(
+            page.items[0].range.start.character as usize,
+            text.find("getTime()").unwrap()
+        );
+        assert_eq!(page.status, Status::Partial);
+        assert!(!page.complete && page.reason.is_some());
+        q.cursor = page.next_cursor;
+        assert_eq!(q.cursor.is_some(), uri == FIRST);
+    }
+}
+
+#[test]
+fn test_static_import_competition_is_partial_for_both_owners() {
+    const A: &str = "file:///fixture/src/main/java/p/A.java";
+    const B: &str = "file:///fixture/src/main/java/p/B.java";
+    let files = Sources(std::collections::BTreeMap::from([
+        (
+            A,
+            "package p; public class A { public static void run(){} }",
+        ),
+        (
+            B,
+            "package p; public class B { public static void run(){} }",
+        ),
+        (
+            "file:///fixture/src/test/java/q/Usage.java",
+            "package q; import static p.A.run; import static p.B.run; class Usage { int x; void go(){run();} }",
+        ),
+    ]));
+    let at = files.read(A).unwrap().find("run").unwrap() as u32;
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let p = JavaFacts::install(&rt, 4_000_000)
+        .unwrap()
+        .provider_with_files(rt.session("S").unwrap(), Arc::new(files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    for uri in [A, B] {
+        let mut q = request(&h, "references", 0, at);
+        q.document.as_mut().unwrap().uri = uri.into();
+        let page = collect(&p, &h, &q, &Cancellation::default());
+        assert_eq!(page.status, Status::Partial, "{uri} {page:?}");
+        assert!(page.items.is_empty() && !page.complete && page.reason.is_some());
+    }
+}

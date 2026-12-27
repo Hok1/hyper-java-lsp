@@ -474,6 +474,8 @@ impl Provider {
                 .chain(extra)
         };
         let mut inferred = false;
+        let mut test_gap = false;
+        let mut shadowed_test_call = false;
         let mut items: Vec<Value> = vec![];
         let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
         let Some((tag, offset)) = page_position(r, self.generation) else {
@@ -855,6 +857,30 @@ impl Provider {
             } else {
                 None
             };
+            // Test callers can depend on production, even where production
+            // cannot see tests. Keep forward navigation's scope unchanged.
+            let origin = r["document"]["uri"].as_str().unwrap();
+            let reverse_method = r["operation"] == "references"
+                && hit.kind == "method"
+                && !hit.call
+                && origin.ends_with(".java")
+                && !origin.contains("/src/test/");
+            let mut competing_types = Vec::new();
+            if reverse_method {
+                for (path, file) in visible() {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if path != origin
+                        && file.sites.iter().any(|s| {
+                            matches!(s.kind, "class" | "interface" | "record" | "enum")
+                                && s.owner == hit.owner
+                        })
+                    {
+                        competing_types.push(path);
+                    }
+                }
+            }
             for (uri, f) in visible() {
                 if uri.ends_with(".xml") != to_xml {
                     continue;
@@ -868,7 +894,36 @@ impl Provider {
                 {
                     continue;
                 }
-                if uri.contains("/src/test/")
+                let test_caller =
+                    reverse_method && uri.contains("/src/test/java/") && uri.ends_with(".java");
+                if test_caller {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if !self.modules.visible(uri, origin) {
+                        continue;
+                    }
+                    test_gap |= f.syntax_gap;
+                    let shadow = competing_types
+                        .iter()
+                        .any(|other| self.modules.visible(uri, other));
+                    if shadow
+                        && f.sites
+                            .iter()
+                            .any(|s| s.call && s.name == hit.name && s.owner == hit.owner)
+                    {
+                        shadowed_test_call = true;
+                    }
+                    if f.competing_imports.iter().any(|(idx, owners)| {
+                        f.sites[*idx].name == hit.name
+                            && owners.iter().any(|owner| owner == hit.owner.as_ref())
+                    }) {
+                        shadowed_test_call = true;
+                    }
+                    if shadow {
+                        continue;
+                    }
+                } else if uri.contains("/src/test/")
                     && !(matches!(
                         r["operation"].as_str(),
                         Some("definition" | "typeDefinition" | "hover")
@@ -924,6 +979,9 @@ impl Provider {
                             return page;
                         }
                     }
+                    if test_caller && f.competing_imports.contains_key(&site_index) {
+                        continue;
+                    }
                     let matches = match r["operation"].as_str() {
                         Some("implementation") => descendants.contains(x.owner.as_ref()),
                         _ => {
@@ -946,7 +1004,7 @@ impl Provider {
                         false
                     };
                     let eligible = if r["operation"] == "references" {
-                        x.call || r["includeDeclaration"] == true
+                        x.call || !test_caller && r["includeDeclaration"] == true
                     } else {
                         !x.call
                     };
@@ -1091,20 +1149,27 @@ impl Provider {
             inferred = true
         }
         let mut result = json!({"contract":"H1","requestId":r["requestId"],"workspaceId":r["workspaceId"],"sessionId":r["sessionId"],"revision":r["revision"],"status":"ok","complete":true,"nextCursor":if total>offset.saturating_add(limit){json!(format!("{tag}{}",offset+limit))}else{Value::Null},"items":items});
-        if matches!(
-            r["operation"].as_str(),
-            Some("workspaceSymbol" | "references")
-        ) && visible().any(|(uri, f)| {
-            f.syntax_gap
-                && (r["operation"] == "workspaceSymbol"
-                    || !uri.contains("/src/test/")
-                    || r["document"]["uri"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("/src/test/")))
-        }) {
+        if test_gap
+            || matches!(
+                r["operation"].as_str(),
+                Some("workspaceSymbol" | "references")
+            ) && visible().any(|(uri, f)| {
+                f.syntax_gap
+                    && (r["operation"] == "workspaceSymbol"
+                        || !uri.contains("/src/test/")
+                        || r["document"]["uri"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("/src/test/")))
+            })
+        {
             result["status"] = json!("partial");
             result["complete"] = json!(false);
             result["reason"] = json!("Java syntax errors may hide additional matches");
+        }
+        if shadowed_test_call {
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("Multiple visible types may own test calls");
         }
         if inferred {
             result["status"] = json!("partial");
