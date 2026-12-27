@@ -95,6 +95,58 @@ fn manifest_h1_reverse_queries() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn warm_manifest_rechecks_grant_and_current_bytes() {
+    struct Grant(Option<&'static str>);
+    impl WorkspaceFiles for Grant {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            f(IMPL)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                API => Files.read(API),
+                IMPL => self.0.map(Arc::from).ok_or(Error::Denied),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    let query = |text| {
+        let p = java.provider_with_files(session.clone(), Arc::new(Grant(text)));
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        collect(
+            &p,
+            &h,
+            &request(&h, "implementation", 0, 20),
+            &Cancellation::default(),
+        )
+    };
+    let original = Some("class Z implements Api {public void run(Long id){} }");
+    let first = query(original);
+    assert_eq!(first.status, Status::Ok);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, IMPL);
+    assert_eq!(query(original).items, first.items);
+    assert_eq!(java.parses(), 2);
+    let denied = query(None);
+    assert!(!matches!(denied.status, Status::Ok | Status::Partial));
+    assert!(denied.items.is_empty() && !denied.complete && denied.next_cursor.is_none());
+    assert_eq!(java.parses(), 2);
+    let changed = query(Some(
+        "\nclass Z implements Api {public void run(Long id){} }",
+    ));
+    assert_eq!(changed.status, Status::Ok);
+    assert_eq!(changed.items.len(), 1);
+    assert_eq!(changed.items[0].range.start.line, 1);
+    assert_eq!(java.parses(), 3);
+    assert!(session.handle().list().is_empty());
+}
+
 #[test]
 fn editor_sees_nonresident_signature() {
     use hyper_lsp_core::editor::*;
@@ -400,6 +452,8 @@ fn ruoyi_batches() {
         );
     }
     assert!(session.handle().list().is_empty());
+    #[cfg(all(windows, not(feature = "persistent")))]
+    assert_eq!(java.parses(), 266);
     #[cfg(all(windows, feature = "persistent"))]
     {
         assert_eq!(java.parses(), 0);
