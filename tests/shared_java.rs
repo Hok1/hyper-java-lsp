@@ -392,6 +392,7 @@ class Brand {
 #[test]
 fn direct_structure_rejects_foreign_session_before_decoding_draft() {
     let (rt, java) = setup();
+    let (p, h) = open(&rt, &java, "A");
     let doc = Document {
         uri: URI.into(),
         version: 2,
@@ -402,7 +403,6 @@ fn direct_structure_rejects_foreign_session_before_decoding_draft() {
         text: "class PrivateDraft {}".into(),
     }])
     .unwrap();
-    let (p, h) = open(&rt, &java, "A");
     let epoch = || h.revision();
     let other = Hosted::new(&h, "B", &epoch, Some(&p));
     let q = other.query("foreign", doc, None, 20);
