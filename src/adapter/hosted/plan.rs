@@ -416,14 +416,7 @@ fn scale() {
             h.visit_files("S", revision, &c, &mut |uri| {
                 let row = &rows[uri];
                 if uri.ends_with(".java") {
-                    let required = uri == src
-                        || row.names.iter().any(|&(id, role)| match role {
-                            1 => id == name_id && op == "references",
-                            2 => id == name_id,
-                            4 => id == owner_id && op == "references",
-                            8 => id == name_id && op == "definition",
-                            _ => unreachable!(),
-                        });
+                    let required = uri == src || needed(row, op, name_id, owner_id);
                     if required {
                         selected += 1;
                         let unit = if uri == src {
@@ -549,5 +542,171 @@ fn scale() {
         assert_eq!(count, total);
         times.sort_unstable();
         println!("P95 {op} us={} raw={times:?}", times[18]);
+    }
+}
+
+fn needed(row: &Row, op: &str, name_id: u32, owner_id: u32) -> bool {
+    row.names.iter().any(|&(id, role)| match role {
+        1 => id == name_id && op == "references",
+        2 => id == name_id,
+        4 => id == owner_id && op == "references",
+        8 => id == name_id && op == "definition",
+        _ => unreachable!(),
+    })
+}
+
+#[test]
+fn differential() {
+    use serde_json::json;
+    let cases = [
+        (
+            "overload",
+            "definition",
+            json!({"C.java":"import a.Value; class C { Api api; void go(Value v){ api.save(v); } }","Api.java":"class Api {\nvoid save(a.Value v){}\nvoid save(b.Value v){} }"}),
+            "C.java",
+            "save(v)",
+            Some("Api.java"),
+        ),
+        (
+            "boxing",
+            "definition",
+            json!({"C.java":"class C { Api a; void go(){ a.f(1L); } }","Api.java":"class Api {\n void f(Long x){}\n void f(long x){}\n}"}),
+            "C.java",
+            "f(1L)",
+            Some("Api.java"),
+        ),
+        (
+            "inheritance",
+            "implementation",
+            json!({"Api.java":"interface Api { Number get(); }","Mid.java":"interface Mid extends Api {}","Impl.java":"class Impl implements Mid {public Integer get(){return 1;}}","Other.java":"class Other { public Integer get(){return 2;} }"}),
+            "Api.java",
+            "get()",
+            Some("Impl.java"),
+        ),
+        (
+            "xml",
+            "definition",
+            json!({"Mapper.java":"package m; interface Mapper { void list(); }","Mapper.xml":"<mapper namespace=\"m.Mapper\"><select id=\"list\">select 1</select></mapper>"}),
+            "Mapper.java",
+            "list()",
+            Some("Mapper.xml"),
+        ),
+        (
+            "accessor",
+            "definition",
+            json!({"C.java":"class C { User user; String read(){return user.getName();} }","User.java":"import lombok.Getter; @Getter class User { String name; }"}),
+            "C.java",
+            "getName()",
+            Some("User.java"),
+        ),
+        (
+            "builder",
+            "definition",
+            json!({"User.java":"import lombok.Builder; @Builder class User {\nString name; }","C.java":"class C { void go(){ User.builder().name(\"X\").build(); } }"}),
+            "C.java",
+            "build()",
+            Some("User.java"),
+        ),
+        (
+            "staticA",
+            "references",
+            json!({"A.java":"package p; public class A { public static void run(){} }","B.java":"package p; public class B {public static void run(){} }","src/test/java/C.java":"import static p.A.run; import static p.B.run; class C {void go(){run();} }"}),
+            "A.java",
+            "run()",
+            None,
+        ),
+        (
+            "staticB",
+            "references",
+            json!({"A.java":"package p; public class A { public static void run(){} }","B.java":"package p; public class B {public static void run(){} }","src/test/java/C.java":"import static p.A.run; import static p.B.run; class C {void go(){run();} }"}),
+            "B.java",
+            "run()",
+            None,
+        ),
+        (
+            "missing",
+            "definition",
+            json!({"C.java":"class C { Api a; void call(){a.run();}}","Other.java":"class Other { void run(){} }"}),
+            "C.java",
+            "run()",
+            None,
+        ),
+        (
+            "genericChain",
+            "definition",
+            json!({"C.java":"import java.util.List; class C { List<User> users; void call(){users.get(0).go();} }","User.java":"class User {void go(){} }"}),
+            "C.java",
+            "go()",
+            Some("User.java"),
+        ),
+        (
+            "testCaller",
+            "references",
+            json!({"Clock.java":"interface Clock { void run(); }","src/test/java/Usage.java":"class Usage {Clock clock; void test(){clock.run();} }"}),
+            "Clock.java",
+            "run()",
+            Some("Usage.java"),
+        ),
+    ];
+    for (label, op, docs, src, needle, expected) in cases {
+        let mut p = crate::create_provider("W", 1, "file:///src/", &docs).unwrap();
+        let uri = format!("file:///src/{src}");
+        let char_at = docs[src].as_str().unwrap().find(needle).unwrap();
+        let q = json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"probe","revision":1,"operation":op,"document":{"uri":uri,"version":1},"position":{"line":0,"character":char_at},"includeDeclaration":false,"limit":200});
+        let r: Request = serde_json::from_value(q.clone()).unwrap();
+        let baseline = p.query(&q);
+        let filter = super::method_filter(&r, &p.files[&uri]);
+        println!(
+            "DIFF {label} fast={} status={} n={}",
+            filter.is_some(),
+            baseline["status"],
+            baseline["items"].as_array().unwrap().len()
+        );
+        if let Some(name) = expected {
+            assert_eq!(
+                baseline["items"].as_array().unwrap().len(),
+                1,
+                "{label} {baseline}"
+            );
+            assert!(
+                baseline["items"][0]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(name)
+            );
+        } else {
+            assert_eq!(baseline["items"], json!([]));
+            assert_eq!(baseline["complete"], false);
+        }
+        if let Some((key, owner)) = filter {
+            let mut pool = Pool::default();
+            let id = pool.id(&key);
+            let ty = pool.id(&owner);
+            for (path, unit) in std::mem::take(&mut p.files) {
+                if path == uri || !path.ends_with(".java") {
+                    p.files.insert(path, unit);
+                    continue;
+                }
+                let copy: Unit =
+                    serde_json::from_value(serde_json::to_value(&unit).unwrap()).unwrap();
+                let row = record(&mut pool, copy, &mut [0; 7]);
+                if needed(&row, op, id, ty) {
+                    if let Some(target) = method_target(unit, &key, &owner, r.operation) {
+                        p.files.insert(path, target);
+                    }
+                } else if row.gap || op == "implementation" {
+                    p.files.insert(
+                        path,
+                        Unit {
+                            syntax_gap: row.gap,
+                            parents: row.parents,
+                            base: row.base,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        assert_eq!(p.query(&q), baseline, "{label}");
     }
 }
