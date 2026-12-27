@@ -29,3 +29,30 @@ jobs:
           name: source-manifests
           path: target/real/*.txt
           retention-days: 7
+      - run: cargo fetch --locked
+      - name: Sequential public-provider workload
+        shell: pwsh
+        run: |
+          ./scripts/memory.ps1
+          $events=cargo test --release --locked --offline -j1 --features persistent --test mixed --no-run --message-format=json
+          if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
+          $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
+          $failures=0
+          foreach ($side in 'hadoop','stress') {
+            $env:CASE=$side
+            $p=Start-Process -FilePath $exe -ArgumentList 'scale','--exact','--nocapture' -PassThru -NoNewWindow
+            $ws=0L
+            $private=0L
+            $cpu=0
+            while(!$p.HasExited){
+              $p.Refresh()
+              $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+              $private=[Math]::Max($private,[JavaMemory]::PrivateWorkingSet($p.Handle))
+              $cpu=[Math]::Max([double]$cpu,[double]$p.TotalProcessorTime.TotalMilliseconds)
+              Start-Sleep -Milliseconds 15
+            }
+            $p.WaitForExit()
+            Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
+            if ($p.ExitCode){$failures++}
+          }
+          if ($failures){throw 'measurement incomplete'}
