@@ -1,0 +1,509 @@
+#![cfg(all(windows, feature = "persistent"))]
+use crate::JavaFacts;
+use hyper_lsp_core::{
+    editor::{Action, Editor, Scope},
+    shared::{Runtime, WorkspaceFiles},
+    *,
+};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    time::Instant,
+};
+
+struct Inputs {
+    paths: BTreeMap<String, PathBuf>,
+    reads: AtomicUsize,
+    stop: AtomicUsize,
+    c: Cancellation,
+}
+impl WorkspaceFiles for Inputs {
+    fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        for k in self.paths.keys() {
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            f(k)?;
+        }
+        Ok(())
+    }
+    fn read(&self, u: &str) -> Result<Arc<str>> {
+        let path = self.paths.get(u).ok_or(Error::Denied)?;
+        if self.reads.fetch_add(1, Relaxed) == self.stop.load(Relaxed) {
+            self.c.cancel();
+        }
+        Ok(std::fs::read_to_string(path).unwrap().into())
+    }
+}
+use super::{Provider, SymbolPage, inventory, method_target};
+use crate::{Site, Unit, config, mapper, maven};
+use std::collections::HashMap;
+#[derive(Default)]
+struct Pool {
+    map: HashMap<Arc<str>, u32>,
+    v: Vec<Arc<str>>,
+}
+impl Pool {
+    fn id(&mut self, x: &str) -> u32 {
+        if let Some(id) = self.map.get(x) {
+            return *id;
+        }
+        let id = self.v.len() as u32;
+        let a: Arc<str> = x.into();
+        self.v.push(a.clone());
+        self.map.insert(a, id);
+        id
+    }
+}
+#[derive(Default)]
+struct Row {
+    gap: bool,
+    decls: Vec<(u32, u32, u32, u32, u32, &'static str)>,
+    names: Vec<(u32, u8)>,
+    parents: BTreeMap<String, Vec<String>>,
+    base: BTreeMap<String, String>,
+}
+fn size(mut n: u32) -> usize {
+    let mut b = 1;
+    while n > 127 {
+        b += 1;
+        n >>= 7
+    }
+    b
+}
+fn decode(blob: &[u8]) -> Unit {
+    let right = u32::from_le_bytes(blob[..4].try_into().unwrap()) as usize;
+    let left = u32::from_le_bytes(blob[4..8].try_into().unwrap()) as usize;
+    serde_json::from_slice(&blob[left..right]).unwrap()
+}
+fn record(pool: &mut Pool, unit: Unit, sizes: &mut [usize; 7]) -> Row {
+    let mut row = Row {
+        gap: unit.syntax_gap,
+        base: unit.base,
+        parents: unit.parents,
+        ..Default::default()
+    };
+    sizes[0] += unit.sites.len();
+    let mut last = 0;
+    for x in unit.sites {
+        let name = pool.id(&x.name);
+        if !x.call {
+            let owner = pool.id(&x.owner);
+            row.decls.push((name, owner, x.line, x.col, x.end, x.kind));
+            sizes[1] += size(name)
+                + size(owner)
+                + size(x.line.abs_diff(last) * 2)
+                + size(x.col)
+                + size(x.end - x.col)
+                + 1;
+            last = x.line;
+        }
+        if x.kind == "method" {
+            row.names.push((name, if x.call { 1 } else { 2 }));
+        }
+        if matches!(x.kind, "class" | "interface" | "enum" | "record") {
+            row.names.push((pool.id(&x.owner), 4));
+        }
+    }
+    for (_, key, _) in unit.accessors.keys() {
+        row.names.push((pool.id(key), 8));
+    }
+    row.names.sort_unstable();
+    row.names.dedup();
+    let mut prev = 0;
+    for &(key, _) in &row.names {
+        sizes[2] += size(key - prev) + 1;
+        prev = key
+    }
+    for (k, vs) in &row.parents {
+        for v in vs {
+            sizes[3] += size(pool.id(k)) + size(pool.id(v)) + 1;
+            sizes[5] += 1
+        }
+    }
+    for (k, v) in &row.base {
+        sizes[3] += size(pool.id(k)) + size(pool.id(v)) + 1;
+        sizes[5] += 1
+    }
+    sizes[4] += row.decls.len();
+    sizes[6] += row.names.len();
+    row
+}
+
+#[test]
+fn scale() {
+    let name = std::env::var("CASE").unwrap();
+    assert_eq!(name, "hadoop");
+    let root = std::fs::canonicalize(format!("target/real/{name}")).unwrap();
+    let mut paths = BTreeMap::new();
+    for rel in std::fs::read_to_string(format!("target/real/{name}.txt"))
+        .unwrap()
+        .lines()
+    {
+        let p = root.join(rel).canonicalize().unwrap();
+        assert!(p.starts_with(&root));
+        let uri = format!(
+            "file:///fixture/{}",
+            rel.replace(' ', "%20").replace('#', "%23")
+        );
+        assert!(paths.insert(uri, p).is_none());
+    }
+    let files = Arc::new(Inputs {
+        paths,
+        reads: 0.into(),
+        stop: usize::MAX.into(),
+        c: Cancellation::default(),
+    });
+    assert_eq!(files.paths.len(), 12509);
+    let find = |suffix: &str| {
+        files
+            .paths
+            .keys()
+            .find(|p| p.ends_with(suffix))
+            .unwrap()
+            .clone()
+    };
+    let (api, caller, imp, method, a, b, d) = {
+        (
+            find("/hadoop/yarn/util/Clock.java"),
+            find("/hadoop/yarn/util/ControlledClock.java"),
+            find("/hadoop/yarn/util/SystemClock.java"),
+            "getTime",
+            31,
+            54,
+            46,
+        )
+    };
+    let at = |u: &str, n: usize| {
+        let text = files.read(u).unwrap();
+        let line = text.lines().nth(n - 1).unwrap();
+        Position {
+            line: (n - 1) as u32,
+            character: line[..line.find(method).unwrap()].encode_utf16().count() as u32,
+        }
+    };
+    let api_pos = at(&api, a);
+    let caller_pos = at(&caller, b);
+    let imp_pos = at(&imp, d);
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let j = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    let h = s.handle_with_files(files.clone());
+    let c = Cancellation::default();
+    let revision = h.revision();
+    let mut pool = Pool::default();
+    let mut rows = BTreeMap::new();
+    let mut sizes = [0usize; 7];
+    let mut nanos = 0;
+    let start = Instant::now();
+    let (paths, manifest) = inventory(&h, "S", revision, &c).unwrap();
+    assert!(manifest);
+    assert_eq!(paths.len(), files.paths.len());
+    for u in paths {
+        let unit = if u.ends_with(".java") {
+            let t = Instant::now();
+            let blob = h.file_facts("S", j.analysis(), &u, &c).unwrap();
+            nanos += t.elapsed().as_nanos();
+            decode(blob.as_slice())
+        } else {
+            let snap = h.read("S", &u).unwrap();
+            if u.ends_with("/pom.xml") {
+                Unit::default()
+            } else if u.ends_with(".xml") {
+                mapper(&snap.text)
+            } else {
+                config::parse(&u, &snap.text)
+            }
+        };
+        rows.insert(u, record(&mut pool, unit, &mut sizes));
+    }
+    let strings: usize = pool.v.iter().map(|x| size(x.len() as u32) + x.len()).sum();
+    let dirs: usize = rows
+        .values()
+        .map(|r| {
+            1 + size(r.decls.len() as u32)
+                + size(r.names.len() as u32)
+                + size(r.parents.len() as u32)
+                + size(r.base.len() as u32)
+        })
+        .sum();
+    let uris: usize = rows.keys().map(|k| k.len() + size(k.len() as u32)).sum();
+    println!(
+        "MODEL {name} cold_us={} facts_us={} parses={} files={} gaps={} sites={} decls={} keys={} edges={} unique_strings={} str_bytes={strings} decl_bytes={} key_bytes={} edge_bytes={} dirs={dirs} uri_bytes={uris} lease={}",
+        start.elapsed().as_micros(),
+        nanos / 1000,
+        j.parses(),
+        rows.len(),
+        rows.values().filter(|r| r.gap).count(),
+        sizes[0],
+        sizes[4],
+        sizes[6],
+        sizes[5],
+        pool.v.len(),
+        sizes[1],
+        sizes[2],
+        sizes[3],
+        budget.peak()
+    );
+    let request = |op: &str, u: &str, pos: Position| -> Request {
+        serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"probe","revision":revision,"operation":op,"document":{"uri":u,"version":1},"position":pos,"includeDeclaration":false,"limit":200})).unwrap()
+    };
+    let def = request("definition", &caller, caller_pos);
+    let mut q = def.clone();
+    q.operation = Operation::WorkspaceSymbol;
+    q.document = None;
+    q.position = None;
+    let tail = rows
+        .iter()
+        .rev()
+        .find_map(|(_, row)| row.decls.last().map(|x| pool.v[x.0 as usize].clone()))
+        .unwrap();
+    let absent = "__absent_case_3141592";
+    let queries = {
+        vec![
+            "get",
+            "FSNamesystem",
+            "ResourceManagerAdministrationProtocol",
+            absent,
+            &*tail,
+        ]
+    };
+    let lower: Vec<_> = pool.v.iter().map(|x| x.to_lowercase()).collect();
+    for needle in queries {
+        q.query = Some(needle.into());
+        let key = needle.to_lowercase();
+        let total = rows
+            .values()
+            .flat_map(|r| r.decls.iter())
+            .filter(|d| lower[d.0 as usize].contains(&key))
+            .count();
+        match needle {
+            "FSNamesystem" => assert_eq!(total, 28),
+            "ResourceManagerAdministrationProtocol" => assert_eq!(total, 7),
+            _ if needle == absent => assert_eq!(total, 0),
+            _ => assert!(total > 0),
+        }
+        let mut offsets = vec![0, total.saturating_sub(1) / 200 * 200];
+        offsets.dedup();
+        for skip in offsets {
+            q.cursor = None;
+            if skip > 0 {
+                let (tag, _) =
+                    super::super::page_position(&serde_json::to_value(&q).unwrap(), 1).unwrap();
+                q.cursor = Some(format!("{tag}{skip}"));
+            }
+            let mut times = vec![];
+            let n = files.reads.load(Relaxed);
+            for _ in 0..20 {
+                let t = Instant::now();
+                let outer = Delivery::begin(&h, &q, &c);
+                let inner = Delivery::begin(&h, &q, &c);
+                let mut page = SymbolPage::new(&q, 1).unwrap();
+                let ids: Vec<bool> = lower.iter().map(|x| x.contains(&key)).collect();
+                let mut count = 0;
+                h.visit_files("S", revision, &c, &mut |uri| {
+                    let row = &rows[uri];
+                    if row.gap {
+                        page.page.status = Status::Partial;
+                        page.page.complete = false;
+                        page.page.reason =
+                            Some("Java syntax errors may hide additional matches".into());
+                    }
+                    for &(id, owner, line, col, end, kind) in &row.decls {
+                        if !ids[id as usize] {
+                            continue;
+                        }
+                        count += 1;
+                        if count <= skip || count > skip + 201 {
+                            continue;
+                        }
+                        let x = Site {
+                            name: pool.v[id as usize].to_string(),
+                            owner: pool.v[owner as usize].clone(),
+                            line,
+                            col,
+                            end,
+                            kind,
+                            call: false,
+                            args: Box::default(),
+                        };
+                        page.skip = 0;
+                        page.matched = count - 1;
+                        page.consume(
+                            uri,
+                            Unit {
+                                sites: vec![x],
+                                ..Default::default()
+                            },
+                            &c,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                let out = outer.finish(inner.finish(page.finish(&q)));
+                times.push(t.elapsed().as_micros());
+                assert_eq!(count, total);
+                assert_eq!(
+                    out.items.len(),
+                    (total - skip).min(200),
+                    "{needle} {:?}",
+                    out.status
+                );
+                assert_eq!(out.next_cursor.is_some(), total > skip + 200);
+            }
+            times.sort_unstable();
+            println!(
+                "SYMBOL {name} needle={needle} total={total} skip={skip} p95_us={} reads20={} raw={times:?}",
+                times[18],
+                files.reads.load(Relaxed) - n
+            );
+        }
+    }
+    drop(lower);
+    for (op, src, pos, total, anchor, at) in [
+        ("definition", &caller, caller_pos, 1, &api, api_pos),
+        ("implementation", &api, api_pos, 3, &imp, imp_pos),
+        ("references", &api, api_pos, 455, &caller, caller_pos),
+    ] {
+        let mut req = request(op, src, pos);
+        let input = h.file_facts("S", j.analysis(), src, &c).unwrap();
+        let (key, ty) = super::method_filter(&req, &decode(input.as_slice())).unwrap();
+        let name_id = pool.map[key.as_str()];
+        let owner = ty.as_ref();
+        let owner_id = pool.map[owner];
+        let mut times = vec![];
+        let mut count = 0;
+        for pass in 0.. {
+            let t = Instant::now();
+            let n = files.reads.load(Relaxed);
+            let before = j.parses();
+            let outer = Delivery::begin(&h, &req, &c);
+            let inner = Delivery::begin(&h, &req, &c);
+            let mut candidates = BTreeMap::new();
+            let mut modules = maven::Modules::default();
+            let mut selected = 0;
+            let mut bytes = 0;
+            h.visit_files("S", revision, &c, &mut |uri| {
+                let row = &rows[uri];
+                if uri.ends_with(".java") {
+                    let required = uri == src
+                        || row.names.iter().any(|&(id, role)| match role {
+                            1 => id == name_id && op == "references",
+                            2 => id == name_id,
+                            4 => id == owner_id && op == "references",
+                            8 => id == name_id && op == "definition",
+                            _ => unreachable!(),
+                        });
+                    if required {
+                        let pair = h.read_with_facts("S", j.analysis(), uri, &c)?;
+                        selected += 1;
+                        bytes += pair.facts.as_slice().len();
+                        let unit = decode(pair.facts.as_slice());
+                        if uri == src {
+                            let (key, ty) = super::method_filter(&req, &unit).unwrap();
+                            assert_eq!(key, method);
+                            assert_eq!(ty.as_ref(), owner);
+                            candidates.insert(uri.to_owned(), unit);
+                        } else if let Some(target) =
+                            method_target(unit, method, owner, req.operation)
+                        {
+                            candidates.insert(uri.to_owned(), target);
+                        }
+                    } else if row.gap
+                        || op == "implementation"
+                            && !(row.parents.is_empty() && row.base.is_empty())
+                    {
+                        candidates.insert(
+                            uri.to_owned(),
+                            Unit {
+                                syntax_gap: row.gap,
+                                parents: row.parents.clone(),
+                                base: row.base.clone(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                } else {
+                    let snap = h.read("S", uri)?;
+                    if uri.ends_with("/pom.xml") {
+                        modules.add(uri, &snap.text);
+                    } else {
+                        candidates.insert(
+                            uri.to_owned(),
+                            if uri.ends_with(".xml") {
+                                mapper(&snap.text)
+                            } else {
+                                config::parse(uri, &snap.text)
+                            },
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            modules.resolve();
+            let build = t.elapsed().as_micros();
+            let p = Provider {
+                files: candidates,
+                modules,
+                generation: 1,
+                overlays: Default::default(),
+                workspace: "W".into(),
+                revision,
+            };
+            let result = p.search(
+                &serde_json::to_value(&req).unwrap(),
+                &|| c.cancelled(),
+                usize::MAX,
+                None,
+                true,
+            );
+            let page: Page = serde_json::from_value(result).unwrap();
+            let resolve = t.elapsed().as_micros() - build;
+            let page = outer.finish(inner.finish(page));
+            let us = t.elapsed().as_micros();
+            if pass == 0 || pass == 1 || pass == 20 {
+                println!(
+                    "METHOD {op} pass={pass} selected={selected} facts={bytes} build_us={build} resolve_us={resolve} us={us} n={} status={:?} complete={} reads={} parses={} peak={}",
+                    page.items.len(),
+                    page.status,
+                    page.complete,
+                    files.reads.load(Relaxed) - n,
+                    j.parses() - before,
+                    budget.peak()
+                );
+            }
+            if pass <= 20 && req.cursor.is_none() {
+                assert!(
+                    page.items
+                        .iter()
+                        .any(|i| &i.uri == anchor && i.range.start == at)
+                );
+                if pass > 0 {
+                    times.push(us);
+                }
+                if pass < 20 {
+                    continue;
+                }
+            }
+            count += page.items.len();
+            for i in &page.items {
+                println!("ENDPOINT {op} {} {:?} {:?}", i.uri, i.range, i.confidence);
+            }
+            if let Some(cursor) = page.next_cursor {
+                req.cursor = Some(cursor);
+                continue;
+            }
+            break;
+        }
+        assert_eq!(count, total);
+        times.sort_unstable();
+        println!("P95 {op} us={} raw={times:?}", times[18]);
+    }
+}

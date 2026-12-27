@@ -856,3 +856,6 @@ mod projection_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod plan;
