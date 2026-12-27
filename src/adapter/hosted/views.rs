@@ -575,7 +575,7 @@ impl File {
         Some(result)
     }
 
-    fn qualify(&self, name: &str) -> String {
+    pub(super) fn qualify(&self, name: &str) -> String {
         if name.contains('.') {
             name.into()
         } else {

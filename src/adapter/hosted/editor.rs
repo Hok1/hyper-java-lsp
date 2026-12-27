@@ -534,6 +534,7 @@ impl EditorProvider for JavaProvider {
             let mut owners = 0;
             let mut ancestors = Ancestors::default();
             let mut matches = vec![Vec::new(); selected.len()];
+            let mut package_types = std::collections::HashSet::<String>::new();
             for path in paths
                 .iter()
                 .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
@@ -542,6 +543,17 @@ impl EditorProvider for JavaProvider {
                     return Err(Status::Cancelled);
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
+                // Package-private siblings need not share a filename with the type.
+                // Reuse the authorized pass and only decode potential declarations.
+                if diagnostics && !selected.is_empty() && may_declare_scalar(&source.text) {
+                    let sibling = shared.unit(h, &q.session_id, path, c).map_err(status)?;
+                    for &(idx, _) in &sibling.top_level {
+                        let site = &sibling.sites[idx];
+                        if final_scalar(&site.name) {
+                            package_types.insert(site.owner.to_string());
+                        }
+                    }
+                }
                 if !selected.iter().any(|s| {
                     source.text.contains(receiver_name(
                         parent.map_or(s.owner.as_ref(), String::as_str),
@@ -777,13 +789,26 @@ impl EditorProvider for JavaProvider {
                                 c,
                             )
                             .map_err(status)?;
+                        // Applied variables are spelled in the caller. Ordinary
+                        // parameter names are resolved in the declaring package.
+                        let declaration = shared
+                            .declarations(h, &q.session_id, location.document.clone(), c)
+                            .map_err(status)?;
+                        let expected_scope = if call.owner.contains('<') {
+                            &caller
+                        } else {
+                            &declaration
+                        };
                         if caller.shadows_scalar(actual, span(call).start)
                             || (call.owner.contains('<')
                                 && caller.shadows_scalar(expected, span(call).start))
-                            || shared
-                                .declarations(h, &q.session_id, location.document.clone(), c)
-                                .map_err(status)?
-                                .shadows_scalar(expected, location.range.start)
+                            || declaration.shadows_scalar(expected, location.range.start)
+                            || (!package_types.is_empty()
+                                && (package_types
+                                    .contains(caller.qualify(actual).trim_start_matches('.'))
+                                    || package_types.contains(
+                                        expected_scope.qualify(expected).trim_start_matches('.'),
+                                    )))
                         {
                             continue;
                         }
@@ -896,6 +921,24 @@ fn string_conversion(arg: &str, range: Range) -> Option<Edit> {
         expected: arg.into(),
         insert: format!("java.lang.String.valueOf({arg})"),
     })
+}
+
+// A lexical prefilter only. Comments between the keyword and name
+// require checking the parsed unit, as do ordinary declaration candidates.
+fn may_declare_scalar(text: &str) -> bool {
+    ["class", "interface", "enum", "record"]
+        .iter()
+        .any(|keyword| {
+            text.match_indices(keyword).any(|(offset, _)| {
+                let tail = text[offset + keyword.len()..].trim_start();
+                tail.starts_with('/')
+                    || final_scalar(
+                        tail.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                            .next()
+                            .unwrap_or_default(),
+                    )
+            })
+        })
 }
 
 // Distinct final reference types cannot be converted by Java method invocation.
