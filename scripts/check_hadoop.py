@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import sys
+from pathlib import Path
 
 # The manifest and ordered URI, range and confidence stream from run 52153571338.
 MANIFEST = "4286d307e210d42d21bfa620687a3774db101e3378a2079cc7109eff1720820a"
@@ -23,6 +24,9 @@ def verify(log):
     core = one("java features=[] ").rsplit("#", 1)[-1]
     if not re.fullmatch("[0-9a-f]{40}", core):
         raise ValueError("invalid Core revision")
+    locked = Path(__file__).resolve().parents[1] / "docs" / "CORE_REVISION"
+    if core != locked.read_text(encoding="utf-8").strip():
+        raise ValueError("receipt does not match this checkout's Core pin")
     source = f"git+https://github.com/Hok1/hyper-lsp-core?rev={core}#{core}"
     for features in ("", "persistent", "sources-jar", "persistent,sources-jar"):
         prefix = f"java features=[{features}] "
@@ -55,9 +59,21 @@ def verify(log):
 
     cold = counters(one("MIX hadoop cold "),
                     "failed_files ms parses writes disk peak denials".split())
-    if cold["parses"] != 11992 or cold["writes"] + cold["failed_files"] != 11992:
-        raise ValueError("incomplete cold extraction")
+    if (cold["parses"], cold["writes"], cold["failed_files"]) != (11992, 1302, 10690):
+        raise ValueError("unexpected cold coverage")
     seen = {}
+    phases = [s for s in lines if s.startswith(("MIX hadoop cold ", "MIX hadoop reopen ",
+                                               "MIX hadoop mid_cancel=", "MIX hadoop ws=",
+                                               "ENDPOINT ", "MIX hadoop definition ",
+                                               "MIX hadoop implementation ", "MIX hadoop references "))]
+    if (len(phases) < 4 or not phases[0].startswith("MIX hadoop cold ")
+            or not phases[1].startswith("MIX hadoop reopen ")
+            or not phases[2].startswith("MIX hadoop mid_cancel=")
+            or not phases[-1].startswith("MIX hadoop ws=")):
+        raise ValueError("unexpected measurement order")
+
+    if not 0 < cold["disk"] <= 100_000_000 // 3:
+        raise ValueError("persistence regression or disk overflow")
     pages = []
     for line in lines:
         if line.startswith("ENDPOINT "):
@@ -75,6 +91,11 @@ def verify(log):
             raise ValueError(f"bad {op} page at {count}")
         numbers = counters(line, "n us reads parses hits peak denials".split())
         measurements.append(dict(operation=op, **numbers))
+    # Cumulative after reopen, including the cancelled request. A faster cache
+    # policy may change the trace and must be reviewed against a new receipt.
+    reuse = [(m["parses"], m["hits"]) for m in measurements]
+    if reuse != [(10690, 1362), (21375, 2669), (32060, 3976), (42745, 5283), (53430, 6590)]:
+        raise ValueError(f"unexpected persistent reuse trace {reuse}")
     process = one("MIX hadoop ws=")
     if not re.fullmatch(r"MIX hadoop ws=[1-9]\d* pws=[1-9]\d* cpu_ms=[1-9]\d*(?:\.\d+)? exit=0", process):
         raise ValueError("missing process measurements or failed run")

@@ -1,4 +1,5 @@
 """Run negative controls against an intact public Windows measurement on stdin."""
+import re
 import sys
 import unittest
 
@@ -18,8 +19,23 @@ class Receipt(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("\n".join(lines))
 
+    def test_wrong_phase_order(self):
+        lines = LOG.splitlines()
+        cold = next(i for i, line in enumerate(lines) if "MIX hadoop cold " in line)
+        reopen = next(i for i, line in enumerate(lines) if "MIX hadoop reopen " in line)
+        lines[cold], lines[reopen] = lines[reopen], lines[cold]
+        with self.assertRaises(ValueError):
+            verify("\n".join(lines))
+
+    def test_other_sdk(self):
+        with self.assertRaises(ValueError):
+            verify(re.sub(r"(?<=[=#])[a-f0-9]{40}", "0"*40, LOG, flags=re.MULTILINE))
+
     def test_reject_changes(self):
         for before, after in (
+            ("failed_files=10690", "failed_files=11992"),
+            ("hits=1362 ", "hits=0 "),
+            ("parses=21375 ", "parses=23984 "),
             ("java features=[persistent]", "java features=[unknown]"),
             ("line: 30, character: 7", "line: 30, character: 8"),
             ("references status=Ok complete=true n=400", "references status=Partial complete=false n=400"),
@@ -35,7 +51,10 @@ class Receipt(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertIn(before, LOG)
                 with self.assertRaises(ValueError):
-                    verify(LOG.replace(before, after))
+                    changed = LOG.replace(before, after)
+                    if before.startswith("failed_files="):
+                        changed = changed.replace("writes=1302 ", "writes=0 ")
+                    verify(changed)
 
 
 if __name__ == "__main__":
