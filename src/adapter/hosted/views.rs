@@ -21,7 +21,7 @@ pub(super) struct File {
     bounds: BTreeMap<usize, Bindings>,
     vars: BTreeMap<usize, Vec<String>>,
     eligible: BTreeSet<usize>,
-    unreliable: bool,
+    pub(super) unreliable: bool,
     gap: bool,
 }
 fn intersects(r: Range, q: &HostedQuery) -> bool {
@@ -468,9 +468,6 @@ impl File {
     // A conversion is an expression: inherited fields and member types can
     // both obscure its leading package name. Include enclosing owners too.
     pub(super) fn conversion_parents(&self, at: Position) -> Option<Vec<String>> {
-        if self.unreliable {
-            return None;
-        }
         self.parents
             .iter()
             .filter(|(idx, _)| {
@@ -478,6 +475,10 @@ impl File {
                 range.start <= at && at < range.end
             })
             .map(|(_, ty)| {
+                // Wildcard imports may change the identity of the parent.
+                if self.unreliable {
+                    return None;
+                }
                 let (base, _) = applied(ty)?;
                 Some(self.qualify(base.trim()).trim_start_matches('.').into())
             })

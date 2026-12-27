@@ -995,7 +995,9 @@ impl EditorProvider for JavaProvider {
                             .then(|| string_conversion(arg, arg_span))
                             .flatten()
                             .filter(|_| {
-                                let scopes = shadows.get_or_init(|| java_bindings(&snap.text, c));
+                                let scopes = shadows.get_or_init(|| {
+                                    java_bindings(&snap.text, caller.unreliable, c)
+                                });
                                 scopes.as_ref().is_some_and(|scopes| {
                                     let i = scopes.partition_point(|scope| scope.start <= offset);
                                     i == 0 || scopes[i - 1].end <= offset
@@ -1045,11 +1047,11 @@ impl EditorProvider for JavaProvider {
                                             };
                                             let offset =
                                                 byte_offset(&source.text, at).map_err(status)?;
-                                            if !java_bindings(&source.text, c).is_some_and(
-                                                |ranges| {
+                                            if !java_bindings(&source.text, file.unreliable, c)
+                                                .is_some_and(|ranges| {
                                                     !ranges.iter().any(|r| r.contains(&offset))
-                                                },
-                                            ) {
+                                                })
+                                            {
                                                 return Ok(None);
                                             }
                                             let Some(next) = file.conversion_parents(at) else {
@@ -1173,12 +1175,16 @@ fn conversion_safe(
 // A variable named java changes the meaning of java.lang.String in an
 // expression. Only inspect syntax for a possible binding, once per source
 // with an actionable diagnostic. Ordinary java.* imports need no extra tree.
-fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usize>>> {
+fn java_bindings(
+    text: &str,
+    check_imports: bool,
+    c: &Cancellation,
+) -> Option<Vec<std::ops::Range<usize>>> {
     let mut names = text
         .match_indices("java")
         .filter(|(i, _)| !text[*i + 4..].starts_with('.'))
         .peekable();
-    if names.peek().is_none() {
+    if !check_imports && names.peek().is_none() {
         return Some(Vec::new());
     }
     let mut parser = tree_sitter::Parser::new();
@@ -1188,6 +1194,20 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
     let tree = parser.parse(text, None)?;
     if tree.root_node().has_error() {
         return None;
+    }
+    // A static wildcard can introduce a field, and an arbitrary external
+    // package can introduce a type named java. Ordinary platform package
+    // imports do not contribute a field or a lowercase java type.
+    if check_imports {
+        for node in crate::children(tree.root_node())
+            .into_iter()
+            .filter(|n| n.kind() == "import_declaration")
+        {
+            let path = text[node.byte_range()].strip_prefix("import")?.trim();
+            if path.contains('*') && !path.starts_with("java.") {
+                return None;
+            }
+        }
     }
     let mut scopes = Vec::new();
     for (at, _) in names {
