@@ -1019,7 +1019,7 @@ fn project_diagnostics_do_not_rescan_every_target_for_call_free_files() {
     assert!(next.is_none());
     // One source + facts pass, two caller lookups and room for delivery guards.
     assert!(
-        reads.iter().all(|&n| n <= 6 * 67),
+        reads.iter().all(|&n| n <= 4 * 67 + 12),
         "read callbacks per page: {reads:?}"
     );
 }

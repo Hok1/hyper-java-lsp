@@ -511,6 +511,11 @@ impl EditorProvider for JavaProvider {
                     .collect(),
                 _ => return Err(Status::Unsupported),
             };
+            // Project diagnostics still visit each source. A file without
+            // selected calls has no receiver or argument types to resolve.
+            if selected.is_empty() {
+                continue;
+            }
             // A single self call can resolve to its direct superclass. Do not
             // use this evidence to diagnose a missing overload.
             let parent = match selected.as_slice() {
@@ -543,8 +548,7 @@ impl EditorProvider for JavaProvider {
                     return Err(Status::Cancelled);
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
-                let candidate =
-                    diagnostics && !selected.is_empty() && may_declare_scalar(&source.text);
+                let candidate = diagnostics && may_declare_scalar(&source.text);
                 let relevant = selected.iter().any(|s| {
                     source.text.contains(receiver_name(
                         parent.map_or(s.owner.as_ref(), String::as_str),
