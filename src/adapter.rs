@@ -3,6 +3,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn site_at(unit: &Unit, line: u32, col: usize) -> Option<(usize, &Site)> {
+    unit.sites
+        .iter()
+        .enumerate()
+        .find(|(_, x)| line == x.line && (x.col as usize..x.end as usize).contains(&col))
+}
+
 fn page_position(r: &Value, generation: u64) -> Option<(String, usize)> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -524,12 +531,7 @@ impl Provider {
             .as_str()
             .and_then(current)
             .and_then(|f| {
-                f.sites
-                    .iter()
-                    .enumerate()
-                    .find(|(_, x)| {
-                        pos["line"] == x.line && (x.col as usize..x.end as usize).contains(&col)
-                    })
+                site_at(f, pos["line"].as_u64()?.try_into().ok()?, col)
                     .map(|(i, x)| (f, i, std::borrow::Cow::Borrowed(x)))
                     .or_else(|| {
                         f.type_hit(pos["line"].as_u64()? as usize, col)

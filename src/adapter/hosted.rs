@@ -175,7 +175,7 @@ impl JavaProvider {
         if let Some(d) = &r.document {
             paths.insert(d.uri.clone());
         }
-        let streamed = if manifest {
+        let mut streamed = if manifest {
             std::mem::take(&mut paths)
         } else {
             Default::default()
@@ -253,16 +253,42 @@ impl JavaProvider {
                     shared.unit(h, &r.session_id, uri, c)
                 }
             };
+            // Resolve the source first. BTreeMap still orders targets by URI,
+            // independent of the order in which their facts are decoded.
+            let first = r
+                .document
+                .as_ref()
+                .filter(|d| {
+                    d.uri.ends_with(".java")
+                        && matches!(
+                            r.operation,
+                            Operation::Definition
+                                | Operation::Implementation
+                                | Operation::References
+                        )
+                })
+                .and_then(|d| streamed.take(&d.uri));
+            let mut method = None;
             let mut accept =
                 |files: &mut BTreeMap<String, Unit>, uri: &str, unit: Unit| -> Result<()> {
                     if let Some(scan) = &mut symbols {
                         scan.consume(uri, unit, c)
                     } else {
+                        if first.as_deref() == Some(uri) {
+                            method = method_filter(r, &unit);
+                        } else if uri.ends_with(".java")
+                            && let Some(name) = method.as_deref()
+                        {
+                            if let Some(target) = method_target(unit, name, r.operation) {
+                                files.insert(uri.to_owned(), target);
+                            }
+                            return Ok(());
+                        }
                         files.insert(uri.to_owned(), unit);
                         Ok(())
                     }
                 };
-            for uri in inputs.keys().chain(streamed.iter()) {
+            for uri in inputs.keys().chain(first.iter()).chain(streamed.iter()) {
                 if !supported(uri) {
                     continue;
                 }
@@ -371,6 +397,47 @@ impl JavaProvider {
         Ok(value)
     }
 }
+// The single-name projection is safe only for a direct method query.
+// Keep the source intact for argument types, competing imports and dispatch.
+// Chains, nested arguments, injections and builders require other names.
+fn method_filter(r: &Request, source: &Unit) -> Option<String> {
+    let pos = r.position.as_ref()?;
+    let (i, hit) = super::site_at(source, pos.line, pos.character as usize)?;
+    (hit.kind == "method"
+        && hit.name != "builder"
+        && !source.chains.contains_key(&i)
+        && !source.injections.contains_key(&i)
+        && !source.nested.iter().any(|entry| entry.0 == i))
+    .then(|| hit.name.clone())
+}
+
+fn method_target(mut unit: Unit, name: &str, op: Operation) -> Option<Unit> {
+    // Generated accessors need original field indices, boolean alternatives
+    // and explicit overrides. Preserve these units without reindexing.
+    if op == Operation::Definition && unit.accessors.keys().any(|(_, key, _)| key == name) {
+        return Some(unit);
+    }
+    // Site::accepts checks all same-name overloads, including boxing rivals.
+    // Keep order and let search decide ownership, visibility and compatibility.
+    unit.sites
+        .retain(|s| s.name == name && (!s.call || op == Operation::References));
+    let mut target = Unit {
+        syntax_gap: unit.syntax_gap,
+        sites: unit.sites,
+        ..Unit::default()
+    };
+    target.sites.shrink_to_fit();
+    if op == Operation::Implementation {
+        target.parents = unit.parents;
+        target.base = unit.base;
+    }
+    (target.syntax_gap
+        || !target.sites.is_empty()
+        || !target.parents.is_empty()
+        || !target.base.is_empty())
+    .then_some(target)
+}
+
 // Manifest workspace symbols need no cross-file resolution. Consume the
 // sorted inventory one file at a time, including files after the page fills.
 struct SymbolPage {
@@ -700,3 +767,84 @@ impl HostServices for Attached {
 }
 mod editor;
 mod views;
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use hyper_lsp_core::{
+        Budget, collect,
+        shared::{Runtime, WorkspaceFiles},
+    };
+    const API: &str = "file:///fixture/M.java";
+    const CALLER: &str = "file:///fixture/Z.java";
+    const IMPL: &str = "file:///fixture/A.java";
+    struct Project;
+    impl WorkspaceFiles for Project {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(IMPL)?;
+            for i in 0..128 {
+                f(&format!("file:///fixture/F{i:03}.java"))?;
+            }
+            f(API)?;
+            f(CALLER)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            match u {
+                API => Ok("interface M { void find(Long x); void find(String x); }".into()),
+                CALLER => Ok("class Z { M m; void go(Long n, String s){m.find(n);m.find(s);} }".into()),
+                IMPL => Ok("class A extends F000 { public void find(String s){} public void find(Long n){} }".into()),
+                "file:///fixture/F000.java" => Ok("abstract class F000 implements M {}".into()),
+                "file:///fixture/F127.java" => Ok("class F127 { void broken(".into()),
+                _ if u.starts_with("file:///fixture/F") => {
+                    let name = u.rsplit('/').next().unwrap().trim_end_matches(".java");
+                    let fields = (0..96).map(|n| format!("int x{n};")).collect::<String>();
+                    Ok(format!("class {name} {{ {fields} }}").into())
+                }
+                _ => Err(Error::Denied)
+            }
+        }
+    }
+    #[test]
+    fn method_pages_drop_unrelated_sites_before_resolution() {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+        let p = JavaFacts::install(&rt, 4_000_000)
+            .unwrap()
+            .provider_with_files(rt.session("S").unwrap(), Arc::new(Project));
+        let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+        let c = Cancellation::default();
+        let mut resident = vec![];
+        for (op, src, dst, needle) in [
+            ("definition", CALLER, API, "find(Long"),
+            ("implementation", API, IMPL, "find(Long"),
+            ("references", API, CALLER, "find(n)"),
+        ] {
+            let pos = Project.read(src).unwrap().find("find").unwrap();
+            let q: Request = serde_json::from_value(serde_json::json!({
+                "contract":"H1","operation":op,"workspaceId":"W","sessionId":"S","revision":h.revision(),"requestId":"x",
+                "document":{"uri":src,"version":1},"position":{"line":0,"character":pos},"limit":1,"includeDeclaration":false
+            })).unwrap();
+            let page = collect(&p, &h, &q, &c);
+            if op == "references" {
+                assert_eq!(page.status, Status::Partial);
+                assert!(!page.complete && page.reason.is_some());
+            }
+            assert_eq!(page.items.len(), 1, "{op} {page:?}");
+            assert!(page.next_cursor.is_none());
+            assert_eq!(page.items[0].uri, dst);
+            assert_eq!(
+                page.items[0].range.start.character as usize,
+                Project.read(dst).unwrap().find(needle).unwrap()
+            );
+            resident.push(
+                p.with_engine(&h, &q, &c, |engine, _| {
+                    Ok(engine.files.values().map(|u| u.sites.len()).sum::<usize>())
+                })
+                .unwrap(),
+            );
+        }
+        assert!(
+            resident.iter().all(|&n| n < 32),
+            "retained sites {resident:?}"
+        );
+    }
+}
