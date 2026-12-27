@@ -1001,10 +1001,33 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
         let id = tree
             .root_node()
             .named_descendant_for_byte_range(at, at + 4)?;
-        if id.kind() != "identifier" || id.byte_range() != (at..at + 4) {
+        if !matches!(id.kind(), "identifier" | "type_identifier") || id.byte_range() != (at..at + 4)
+        {
             continue;
         }
         let decl = id.parent()?;
+        if decl.kind() == "type_parameter" {
+            // type_parameter -> type_parameters -> declaring method or type
+            scopes.push(decl.parent()?.parent()?.byte_range());
+            continue;
+        }
+        if matches!(
+            decl.kind(),
+            "class_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "annotation_type_declaration"
+        ) && crate::field(decl, "name") == Some(id)
+        {
+            let enclosing = decl.parent()?;
+            let mut range = enclosing.byte_range();
+            if enclosing.kind() == "block" {
+                range.start = at;
+            }
+            scopes.push(range);
+            continue;
+        }
         let lambda = match decl.kind() {
             "inferred_parameters" => decl.parent(),
             "lambda_expression" if crate::field(decl, "parameters") == Some(id) => Some(decl),
