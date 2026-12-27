@@ -819,6 +819,7 @@ impl EditorProvider for JavaProvider {
             }
             let explicit = std::cell::OnceCell::new();
             let shadows = std::cell::OnceCell::new();
+            let mut checked_parents = std::collections::HashMap::new();
             for (call, list, ordinal) in
                 selected.into_iter().zip(&matches).flat_map(|(call, list)| {
                     let n = if diagnostics { call.args.len() } else { 1 };
@@ -994,12 +995,77 @@ impl EditorProvider for JavaProvider {
                             .then(|| string_conversion(arg, arg_span))
                             .flatten()
                             .filter(|_| {
-                                let scopes = shadows.get_or_init(|| java_bindings(&snap.text, c));
+                                let scopes = shadows.get_or_init(|| {
+                                    java_bindings(&snap.text, caller.unreliable, c)
+                                });
                                 scopes.as_ref().is_some_and(|scopes| {
                                     let i = scopes.partition_point(|scope| scope.start <= offset);
                                     i == 0 || scopes[i - 1].end <= offset
                                 })
                             });
+                        let mut edit = edit;
+                        if edit.is_some()
+                            && !conversion_safe(
+                                caller.conversion_parents(span(call).start),
+                                &mut checked_parents,
+                                |owner| {
+                                    let mut found = None;
+                                    for path in paths
+                                        .iter()
+                                        .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
+                                    {
+                                        if c.cancelled() {
+                                            return Err(Status::Cancelled);
+                                        }
+                                        let source = h.read(&q.session_id, path).map_err(status)?;
+                                        if !source.text.contains(receiver_name(owner)) {
+                                            continue;
+                                        }
+                                        let file = shared
+                                            .declarations(
+                                                h,
+                                                &q.session_id,
+                                                hyper_lsp_core::Document {
+                                                    uri: path.clone(),
+                                                    version: source.version,
+                                                },
+                                                c,
+                                            )
+                                            .map_err(status)?;
+                                        for end in file.conversion_owners(owner) {
+                                            if found.is_some() {
+                                                return Ok(None);
+                                            }
+                                            // The closing brace is in scope for every member,
+                                            // but outside local variables and method parameters.
+                                            let Some(at) = end
+                                                .character
+                                                .checked_sub(1)
+                                                .map(|character| Position { character, ..end })
+                                            else {
+                                                return Ok(None);
+                                            };
+                                            let offset =
+                                                byte_offset(&source.text, at).map_err(status)?;
+                                            if !java_bindings(&source.text, file.unreliable, c)
+                                                .is_some_and(|ranges| {
+                                                    !ranges.iter().any(|r| r.contains(&offset))
+                                                })
+                                            {
+                                                return Ok(None);
+                                            }
+                                            let Some(next) = file.conversion_parents(at) else {
+                                                return Ok(None);
+                                            };
+                                            found = Some(next);
+                                        }
+                                    }
+                                    Ok(found)
+                                },
+                            )?
+                        {
+                            edit = None;
+                        }
                         if let Action::CodeActions {
                             diagnostic_id,
                             range: requested,
@@ -1078,15 +1144,47 @@ fn argument<'a>(
         offset,
     ))
 }
+// Per caller document only. Unknown or ambiguous parents cannot prove
+// that a package-qualified expression is safe to insert.
+fn conversion_safe(
+    roots: Option<Vec<String>>,
+    checked: &mut std::collections::HashMap<String, Option<Vec<String>>>,
+    mut lookup: impl FnMut(&str) -> Result<Option<Vec<String>>, Status>,
+) -> Result<bool, Status> {
+    let Some(mut pending) = roots else {
+        return Ok(false);
+    };
+    let mut seen = std::collections::HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let next = match checked.entry(name) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let next = lookup(e.key())?;
+                e.insert(next)
+            }
+        };
+        let Some(next) = next else { return Ok(false) };
+        pending.extend(next.iter().cloned());
+    }
+    Ok(true)
+}
+
 // A variable named java changes the meaning of java.lang.String in an
 // expression. Only inspect syntax for a possible binding, once per source
 // with an actionable diagnostic. Ordinary java.* imports need no extra tree.
-fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usize>>> {
+fn java_bindings(
+    text: &str,
+    check_imports: bool,
+    c: &Cancellation,
+) -> Option<Vec<std::ops::Range<usize>>> {
     let mut names = text
         .match_indices("java")
         .filter(|(i, _)| !text[*i + 4..].starts_with('.'))
         .peekable();
-    if names.peek().is_none() {
+    if !check_imports && names.peek().is_none() {
         return Some(Vec::new());
     }
     let mut parser = tree_sitter::Parser::new();
@@ -1096,6 +1194,20 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
     let tree = parser.parse(text, None)?;
     if tree.root_node().has_error() {
         return None;
+    }
+    // A static wildcard can introduce a field, and an arbitrary external
+    // package can introduce a type named java. Ordinary platform package
+    // imports do not contribute a field or a lowercase java type.
+    if check_imports {
+        for node in crate::children(tree.root_node())
+            .into_iter()
+            .filter(|n| n.kind() == "import_declaration")
+        {
+            let path = text[node.byte_range()].strip_prefix("import")?.trim();
+            if path.contains('*') && !path.starts_with("java.") {
+                return None;
+            }
+        }
     }
     let mut scopes = Vec::new();
     for (at, _) in names {
@@ -1185,6 +1297,7 @@ fn java_bindings(text: &str, c: &Cancellation) -> Option<Vec<std::ops::Range<usi
                 | "constructor_declaration"
                 | "class_body"
                 | "enum_body"
+                | "interface_body"
                 | "record_declaration"
                 | "lambda_expression"
                 | "catch_clause"

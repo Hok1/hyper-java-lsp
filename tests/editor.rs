@@ -94,7 +94,12 @@ fn user_service_draft() {
     let (api, caller) = user_sources();
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
-    rt.apply(&[saved(API, &api), saved(USE, &caller)]).unwrap();
+    rt.apply(&[
+        saved(API, &api),
+        saved(USE, &caller),
+        saved(BASE, &base_controller()),
+    ])
+    .unwrap();
     let p = facts.provider(rt.session("S").unwrap());
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let epoch = || h.revision();
@@ -197,7 +202,7 @@ fn user_service_draft() {
             1
         )
     );
-    assert_eq!(facts.parses(), 3);
+    assert_eq!(facts.parses(), 4);
     let edited = api.replace(
         "Boolean isUpdateSupport, String operName",
         "Boolean isUpdateSupport, Long operName",
@@ -233,7 +238,7 @@ fn user_service_draft() {
     );
     assert_eq!(related[0].range.start.line, 215);
     assert!(fix_ids.is_empty());
-    assert_eq!(facts.parses(), 4);
+    assert_eq!(facts.parses(), 5);
 }
 
 #[test]
@@ -1669,6 +1674,11 @@ fn package_types_are_not_java_lang_scalars() {
     assert_eq!(report().items.len(), 3);
 }
 
+const BASE: &str = "file:///fixture/BaseController.java";
+fn base_controller() -> String {
+    std::fs::read_to_string("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-common/src/main/java/com/ruoyi/common/core/controller/BaseController.java").unwrap()
+}
+
 fn user_sources() -> (String, String) {
     let root =
         std::path::Path::new("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981");
@@ -1691,6 +1701,7 @@ fn service_journey_public() {
         "class Controller { Users users; void read(Long userId) {\n users.selectUserById(userId);\n users.selectUserById(userId); } }",
         0,
         [1, 2],
+        None,
         Some((
             "class Profile { Users users; void go() { Long userId = 1L; users.selectUserById(userId); } }",
             0,
@@ -1702,7 +1713,14 @@ fn service_journey_public() {
 #[ignore = "requires authorized local RuoYi source"]
 fn service_journey_ruoyi() {
     let (api, caller) = user_sources();
-    service_journey(&api, &caller, 51, [107, 225], None);
+    service_journey(
+        &api,
+        &caller,
+        51,
+        [107, 225],
+        Some(&base_controller()),
+        None,
+    );
 }
 
 #[test]
@@ -1710,7 +1728,14 @@ fn service_journey_ruoyi() {
 fn ruoyi_both_controllers() {
     let (api, caller) = user_sources();
     let profile=std::fs::read_to_string("target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysProfileController.java").unwrap();
-    service_journey(&api, &caller, 51, [107, 225], Some((&profile, 98)));
+    service_journey(
+        &api,
+        &caller,
+        51,
+        [107, 225],
+        Some(&base_controller()),
+        Some((&profile, 98)),
+    );
 }
 
 fn service_journey(
@@ -1718,12 +1743,16 @@ fn service_journey(
     caller: &str,
     declaration: u32,
     lines: [u32; 2],
+    base: Option<&str>,
     profile: Option<(&str, u32)>,
 ) {
     const PROFILE: &str = "file:///fixture/Profile.java";
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
     let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
     rt.apply(&[saved(API, api), saved(USE, caller)]).unwrap();
+    if let Some(base) = base {
+        rt.apply(&[saved(BASE, base)]).unwrap();
+    }
     if let Some((text, _)) = profile {
         rt.apply(&[saved(PROFILE, text)]).unwrap();
     }
@@ -2435,4 +2464,96 @@ fn chained_generic_receiver_does_not_offer_factory_overloads() {
     let public = complete();
     assert!(matches!(&public.items[..],[Entry::Completion{label,..}] if label=="find(Object)"));
     assert!(public.next.is_none());
+}
+
+#[test]
+fn inherited_java_binding_blocks_only_unsafe_conversions() {
+    let src = concat!(
+        "class Caller extends Mid { Api api; void f(Long id){api.run(id);} }\n",
+        "class Safe extends Clean { Api api; void f(Long id){api.run(id);} }\n",
+        "class Missing extends External { Api api; void f(Long id){api.run(id);} }\n",
+        "class Impl implements Flags { Api api; void f(Long id){api.run(id);} }",
+    );
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, src),
+        saved("file:///fixture/Parents.java","class Mid extends Parent {} class Parent { protected Object java; } interface Flags { Object java = null; } class Clean {}"),
+        saved(API, "interface Api {void run(String id);}"),
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let query = |action| {
+        e.run(
+            e.query(
+                "check",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let report = query(Action::Diagnostics(Scope::File));
+
+    assert_eq!(report.items.len(), 4);
+    for item in report.items {
+        let Entry::Diagnostic {
+            id,
+            location,
+            fix_ids,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        let fix = query(Action::CodeActions {
+            diagnostic_id: id,
+            range: location.range,
+        });
+        let line = location.range.start.line;
+        let expected = usize::from(line == 1);
+        assert_eq!(
+            (fix_ids.len(), fix.items.len()),
+            (expected, expected),
+            "line {line}"
+        );
+    }
+
+    rt.apply(&[
+        saved(
+            USE,
+            "import static lib.Flags.*; class Caller { Api api; void f(Long id){api.run(id);} }",
+        ),
+        saved(
+            "file:///fixture/Flags.java",
+            "package lib; public interface Flags { Object java = null; }",
+        ),
+    ])
+    .unwrap();
+    let report = query(Action::Diagnostics(Scope::File));
+    assert!(
+        matches!(&report.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.is_empty()),
+        "{:?}",
+        report.items
+    );
+
+    rt.apply(&[saved(
+        USE,
+        "import java.util.*; class Caller { Api api; void f(Long id){api.run(id);} }",
+    )])
+    .unwrap();
+    let report = query(Action::Diagnostics(Scope::File));
+    assert!(
+        matches!(&report.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.len()==1),
+        "{:?}",
+        report.items
+    );
 }

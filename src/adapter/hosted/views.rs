@@ -21,7 +21,7 @@ pub(super) struct File {
     bounds: BTreeMap<usize, Bindings>,
     vars: BTreeMap<usize, Vec<String>>,
     eligible: BTreeSet<usize>,
-    unreliable: bool,
+    pub(super) unreliable: bool,
     gap: bool,
 }
 fn intersects(r: Range, q: &HostedQuery) -> bool {
@@ -463,6 +463,44 @@ impl File {
                     .and_then(|ty| ty.strip_prefix("java.lang."))
                     == Some(expected)
         })
+    }
+
+    // A conversion is an expression: inherited fields and member types can
+    // both obscure its leading package name. Include enclosing owners too.
+    pub(super) fn conversion_parents(&self, at: Position) -> Option<Vec<String>> {
+        self.parents
+            .iter()
+            .filter(|(idx, _)| {
+                let range = self.rows[*idx].range;
+                range.start <= at && at < range.end
+            })
+            .map(|(_, ty)| {
+                // Wildcard imports may change the identity of the parent.
+                if self.unreliable {
+                    return None;
+                }
+                let (base, _) = applied(ty)?;
+                Some(self.qualify(base.trim()).trim_start_matches('.').into())
+            })
+            .collect()
+    }
+
+    pub(super) fn conversion_owners(&self, owner: &str) -> impl Iterator<Item = Position> {
+        self.rows
+            .iter()
+            .filter(move |row| {
+                row.parent_id.is_none()
+                    && matches!(row.kind.as_str(), "class" | "interface")
+                    && if self.pkg.is_empty() {
+                        row.name == owner
+                    } else {
+                        owner
+                            .strip_prefix(&self.pkg)
+                            .and_then(|tail| tail.strip_prefix('.'))
+                            == Some(&row.name)
+                    }
+            })
+            .map(|row| row.range.end)
     }
 
     pub(super) fn shadows_scalar(&self, name: &str, at: Position) -> bool {
