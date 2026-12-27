@@ -218,6 +218,39 @@ fn workspace_page_checks_files_past_the_last_visible_match() {
 }
 
 #[test]
+fn workspace_xml_candidates_keep_their_confidence_on_both_pages() {
+    struct Mapper;
+    impl WorkspaceFiles for Mapper {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f("file:///fixture/Dao.xml")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            assert_eq!(uri, "file:///fixture/Dao.xml");
+            Ok(r#"<mapper namespace="p.Dao"><select id="findOne">select 1</select><select id="findAll">select 2</select></mapper>"#.into())
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), Arc::new(Mapper));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let mut r: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","workspaceId":"W","sessionId":"S","revision":h.revision(),
+        "operation":"workspaceSymbol","query":"find","limit":1,"requestId":"xml"
+    }))
+    .unwrap();
+    for name in ["findOne", "findAll"] {
+        let page = collect(&p, &h, &r, &Cancellation::default());
+        assert_eq!(page.status, Status::Partial, "{page:?}");
+        assert!(!page.complete && page.reason.is_some());
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].name, name);
+        assert_eq!(page.items[0].confidence, Confidence::Inferred);
+        r.cursor = page.next_cursor;
+    }
+    assert!(r.cursor.is_none());
+}
+
+#[test]
 fn editor_sees_nonresident_signature() {
     use hyper_lsp_core::editor::*;
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
