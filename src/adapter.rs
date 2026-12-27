@@ -770,6 +770,8 @@ impl Provider {
             {
                 resolved = base
             }
+            let origin = r["document"]["uri"].as_str().unwrap();
+            let mut callers = self.modules.callers_of(origin);
             let mut descendants = std::collections::HashSet::new();
             if r["operation"] == "implementation" {
                 let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -777,10 +779,7 @@ impl Provider {
                     if cancel() {
                         return stop("cancelled");
                     }
-                    if !self
-                        .modules
-                        .visible(uri, r["document"]["uri"].as_str().unwrap())
-                    {
+                    if !callers(uri) {
                         continue;
                     }
                     for (class, parents) in &unit.parents {
@@ -859,7 +858,6 @@ impl Provider {
             };
             // Test callers can depend on production, even where production
             // cannot see tests. Keep forward navigation's scope unchanged.
-            let origin = r["document"]["uri"].as_str().unwrap();
             let reverse_method = r["operation"] == "references"
                 && hit.kind == "method"
                 && !hit.call
@@ -900,7 +898,7 @@ impl Provider {
                     if cancel() {
                         return stop("cancelled");
                     }
-                    if !self.modules.visible(uri, origin) {
+                    if !callers(uri) {
                         continue;
                     }
                     test_gap |= f.syntax_gap;
