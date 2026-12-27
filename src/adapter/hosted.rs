@@ -308,7 +308,9 @@ impl JavaProvider {
                     } else {
                         java_unit(shared, uri)?
                     };
+                    let accept_timer = std::time::Instant::now();
                     accept(&mut files, uri, unit, &mut method)?;
+                    if let Some(m)=method.as_mut(){m.sample[8]+=accept_timer.elapsed().as_nanos();}
                     continue;
                 }
                 let transient;
@@ -358,6 +360,7 @@ impl JavaProvider {
                 };
                 accept(&mut files, uri, unit, &mut method)?;
             }
+            if let Some(m)=method {println!("STAGE {:?} row={} [joint_n,joint_ns,decode_ns,tail_n,read_ns,parse_ns,filter_unit_ns,unit_n,accept_ns]={:?}",r.operation,m.row_bytes,m.sample);}
             modules.resolve();
             let engine = Provider {
                 files,
@@ -379,7 +382,9 @@ impl JavaProvider {
         let state = cache.as_ref().ok_or(Error::Unavailable)?;
         #[cfg(test)]
         let query_timer = crate::route_probe::start("output");
+        let output_timer=std::time::Instant::now();
         let value = query(&state.engine, symbols.map(|scan| scan.finish(r)))?;
+        println!("OUTPUT us={}",output_timer.elapsed().as_micros());
         #[cfg(test)]
         drop(query_timer);
         #[cfg(test)]
@@ -410,6 +415,7 @@ struct MethodScan {
     owner: Arc<str>,
     zero_arg: bool,
     row_bytes: u64,
+    sample: [u128; 9],
 }
 impl MethodScan {
     fn may_contribute(&self, text: &str, op: Operation) -> bool {
@@ -442,6 +448,7 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
         owner: hit.owner.clone(),
         zero_arg: hit.args.is_empty(),
         row_bytes: 0,
+        sample: [0; 9],
     })
 }
 

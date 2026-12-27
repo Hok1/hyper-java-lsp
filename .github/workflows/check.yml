@@ -4,9 +4,11 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - run: rustup show
       - run: cargo fetch --locked
       - name: Verify single locked Core for Windows
@@ -22,29 +24,55 @@ jobs:
             if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
             Write-Output "java features=[$features] core=$($core[0].version) source=$source"
           }
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
-        run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
-          }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
+      - name: Verify no dependency or test change for isolated instrumented profile
+        run: git diff --exit-code HEAD^ HEAD -- tests Cargo.toml Cargo.lock docs/CORE_REVISION
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
         with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          repository: apache/hadoop
+          ref: 4d7825309348956336b8f06a08322b78422849b1
+          path: target/real/hadoop
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/*.java
+            **/*.xml
+            **/application*.properties
+            **/application*.yml
+            **/application*.yaml
+      - run: python -I scripts/scale_sources.py hadoop
+      - name: Sequential public-provider workload
+        shell: pwsh
+        run: |
+          ./scripts/memory.ps1
+          $failures=0
+          foreach ($side in 'after') {
+            $prefix=if($side -eq 'after'){''}else{"$side/"}
+            $source=Get-Content "${prefix}docs/CORE_REVISION" -Raw
+            Write-Output "SIDE $side source=$source"
+            cargo fetch --manifest-path "${prefix}Cargo.toml" --locked
+            if ($LASTEXITCODE){exit 1}
+            Copy-Item scripts/mixed.inc "${prefix}tests/mixed.rs"
+            $events=cargo test --manifest-path "${prefix}Cargo.toml" --release --locked --offline -j1 --features persistent --test mixed --no-run --message-format=json
+            if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
+            $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
+            if (!$exe) {throw 'missing binary'}
+            $env:CASE='hadoop'
+            $env:PAIR=$side
+            Write-Output "RUN $side"
+            $p=Start-Process -FilePath $exe -ArgumentList 'scale','--exact','--nocapture' -PassThru -NoNewWindow
+            $ws=0L
+            $private=0L
+            $cpu=0
+            while(!$p.HasExited){
+              $p.Refresh()
+              $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+              $private=[Math]::Max($private,[JavaMemory]::PrivateWorkingSet($p.Handle))
+              $cpu=[Math]::Max([double]$cpu,[double]$p.TotalProcessorTime.TotalMilliseconds)
+              Start-Sleep -Milliseconds 15
+            }
+            $p.WaitForExit()
+            Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
+            if ($p.ExitCode){$failures++}
+          }
+          if ($failures){throw 'measurement incomplete'}

@@ -337,6 +337,7 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
+        let started = std::time::Instant::now();
         if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
             // Use full encoded row bytes as a scheduling hint, not a memory cap:
@@ -348,7 +349,7 @@ impl Shared {
                 } else {
                     Section::Unit
                 };
-            return self.read_with(
+            let answer=self.read_with(
                 uri,
                 c,
                 section,
@@ -356,9 +357,9 @@ impl Shared {
                 |tree, text| Ok(crate::java::from_tree(tree, text)),
                 |bytes, row_len| {
                     method.row_bytes = method.row_bytes.saturating_add(row_len as u64);
-                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
+                    let decode=std::time::Instant::now();let v=serde_json::from_slice(bytes).map_err(|_| Error::Invalid);method.sample[2]+=decode.elapsed().as_nanos();v
                 },
-            );
+            );method.sample[0]+=1;method.sample[1]+=started.elapsed().as_nanos();return answer;
         }
         if c.cancelled() {
             return Err(Error::Cancelled);
@@ -370,12 +371,14 @@ impl Shared {
             return Err(Error::Stale);
         }
         self.parses.fetch_add(1, Ordering::Relaxed);
+        method.sample[3]+=1;method.sample[4]+=started.elapsed().as_nanos();let parse=std::time::Instant::now();
         let tree = parser
             .parse(snap.text.as_bytes(), None)
             .ok_or(Error::Unavailable)?;
+        method.sample[5]+=parse.elapsed().as_nanos();let filter=std::time::Instant::now();
         let unit = if tree.root_node().has_error() || method.may_contribute(&snap.text, r.operation)
         {
-            crate::java::from_tree(&tree, &snap.text)
+            method.sample[7]+=1;crate::java::from_tree(&tree, &snap.text)
         } else {
             Unit::default()
         };
@@ -385,7 +388,7 @@ impl Shared {
         if h.revision() != r.revision {
             return Err(Error::Stale);
         }
-        Ok(unit)
+        method.sample[6]+=filter.elapsed().as_nanos();Ok(unit)
     }
     pub(super) fn declarations(
         &self,
