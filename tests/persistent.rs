@@ -298,7 +298,7 @@ fn scoped_generic_upgrades_only_on_demand() {
         let rt = dir.open("W").unwrap();
         let old = hyper_lsp_core::shared::Analysis {
             provider: "java".into(),
-            version: 9,
+            version: 10,
             config: "java:tree-sitter-java-0.23.5:null".into(),
         };
         // Poison the old namespace so any attempted reuse is observable.
@@ -313,7 +313,7 @@ fn scoped_generic_upgrades_only_on_demand() {
     for (parses, hits) in [(2, 0), (0, 2)] {
         let rt = dir.open("W").unwrap();
         let java = JavaFacts::install(&rt, 4_000_000).unwrap();
-        assert_eq!(java.analysis().version, 10);
+        assert_eq!(java.analysis().version, 11);
         rt.apply(&files()).unwrap();
         let p = java.provider(rt.session("S").unwrap());
         let h = p.attach("W", Value::Null, 4_000_000).unwrap();

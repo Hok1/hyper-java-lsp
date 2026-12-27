@@ -578,6 +578,12 @@ fn long_owner_preserves_nested_overloads_across_pages() {
     let first = v.structure(&q, &c);
     assert_eq!(first.items.len(), 2);
     assert_eq!(first.items[0].name, name);
+    assert!(first.items[0].symbol_id.len() <= 4096);
+    assert_eq!(first.items[0].selection.end, pos(0, 4106));
+    assert_eq!(
+        v.structure(&q, &c).items[0].symbol_id,
+        first.items[0].symbol_id
+    );
     assert_eq!(
         first.items[1].parent_id.as_ref(),
         Some(&first.items[0].symbol_id)
