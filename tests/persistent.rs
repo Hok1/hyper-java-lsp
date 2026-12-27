@@ -276,3 +276,56 @@ fn released_routes_require_fresh_saved_input() {
     }
     p.release(&h, None, "done");
 }
+
+#[test]
+fn scoped_generic_upgrades_only_on_demand() {
+    let dir = Cache::new();
+    let caller = "class C { static class Box<T> {} lib.Box<String> value; }";
+    let use_uri = "file:///fixture/Caller.java";
+    let api = "file:///fixture/Box.java";
+    let files = || {
+        [
+            (use_uri, caller),
+            (api, "package lib; public class Box<T> {}"),
+        ]
+        .map(|(uri, text)| Change::Saved {
+            uri: uri.into(),
+            text: text.into(),
+        })
+    };
+    let c = Cancellation::default();
+    {
+        let rt = dir.open("W").unwrap();
+        let old = hyper_lsp_core::shared::Analysis {
+            provider: "java".into(),
+            version: 9,
+            config: "java:tree-sitter-java-0.23.5:null".into(),
+        };
+        // Poison the old namespace so any attempted reuse is observable.
+        rt.install(old.clone(), 65536, |_, _, _| Ok(vec![0xff]))
+            .unwrap();
+        rt.apply(&files()).unwrap();
+        let s = rt.session("S").unwrap();
+        let views = [use_uri, api].map(|uri| s.view(&old, uri).unwrap());
+        assert_eq!(s.facts_batch(&views, &c).unwrap().len(), 2);
+        assert_eq!(rt.cache_stats().unwrap().writes, 2);
+    }
+    for (parses, hits) in [(2, 0), (0, 2)] {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        assert_eq!(java.analysis().version, 10);
+        rt.apply(&files()).unwrap();
+        let p = java.provider(rt.session("S").unwrap());
+        let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+        assert_eq!(java.parses(), 0);
+        let req=serde_json::from_value(serde_json::json!({"contract":"H1","operation":"typeDefinition","workspaceId":"W","sessionId":"S","revision":h.revision(),"requestId":"type","document":{"uri":use_uri,"version":1},"position":{"line":0,"character":caller.find("value").unwrap()}})).unwrap();
+        let page = collect(&p, &h, &req, &c);
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert!(page.complete);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].uri, api);
+        assert_eq!(page.items[0].confidence, Confidence::Exact);
+        assert_eq!(java.parses(), parses);
+        assert_eq!(rt.cache_stats().unwrap().hits, hits);
+    }
+}

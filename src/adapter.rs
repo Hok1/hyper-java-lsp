@@ -807,14 +807,18 @@ impl Provider {
             let declared_owner = if typed {
                 source.type_at(index).and_then(|ty| {
                     let (owner, args) = crate::java::applied(ty)?;
-                    // Normalized types don't retain whether the outer name was
-                    // written explicitly or imported. A source-local namesake
-                    // can shadow that import, even when the dependency is granted.
+                    // An explicit package defeats a short-name collision, but a
+                    // local type can itself shadow the first package component.
                     if !args.is_empty() {
-                        let short = owner.rsplit('.').next()?;
+                        let shadowable =
+                            if source.qualified_generic_sites.binary_search(&index).is_ok() {
+                                owner.split('.').next()?
+                            } else {
+                                owner.rsplit('.').next()?
+                            };
                         if source.sites.iter().any(|site| {
                             matches!(site.kind, "class" | "interface" | "enum" | "record")
-                                && site.name == short
+                                && site.name == shadowable
                                 && site.owner.as_ref() != owner
                         }) {
                             return None;

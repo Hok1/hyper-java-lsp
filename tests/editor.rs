@@ -2100,3 +2100,16 @@ fn explicit_generic_owner_survives_nested_namesake() {
     assert_eq!(local.status, Status::Partial);
     assert!(local.items.is_empty());
 }
+
+#[test]
+fn shadowed_package_head_cannot_prove_generic_owner() {
+    let caller = "class C { static class lib {} lib.CommonResult<String> value; }";
+    let page = return_type_target(
+        caller,
+        "package lib; public class CommonResult<T> {}",
+        0,
+        "value;",
+    );
+    assert_eq!(page.status, Status::Partial);
+    assert!(page.items.is_empty());
+}
