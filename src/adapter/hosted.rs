@@ -242,7 +242,7 @@ impl JavaProvider {
                 if !supported(uri) {
                     continue;
                 }
-                // Core reauthorizes nonresident text inside file_facts. Read
+                // Core reauthorizes nonresident text with each fact read. Read
                 // separate snapshots only for version checks and text consumers.
                 if manifest
                     && !route_only
@@ -480,6 +480,16 @@ impl Attached {
 impl HostServices for Attached {
     fn has_manifest(&self) -> bool {
         self.host.has_manifest()
+    }
+    fn read_with_facts(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<hyper_lsp_core::shared::AnalyzedSnapshot> {
+        self.active()?;
+        self.host.read_with_facts(id, analysis, uri, c)
     }
     fn file_facts(
         &self,

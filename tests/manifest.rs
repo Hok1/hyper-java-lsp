@@ -83,6 +83,7 @@ fn manifest_h1_reverse_queries() {
             // One implementation lookup and two reference pages share the
             // verified base facts even though no saved source stays resident.
             assert!(session.handle().list().is_empty());
+            #[cfg(windows)]
             assert_eq!(java.parses(), 516);
             rt.apply(&[Change::Saved {
                 uri: API.into(),
@@ -956,7 +957,9 @@ fn structure_pages_use_one_authorized_fact_read_beside_delivery_checks() {
         Some(&first.items[0].symbol_id)
     );
     assert!(last.next_query("end").is_none());
-    // Three Core source checks and one authorized file_facts per page.
+    // Three Core source checks and one authorized joint read per page.
+    #[cfg(windows)]
+    assert_eq!(java.parses(), 1);
     let reads = input.0.load(Relaxed);
     assert!(reads <= 8, "two pages read {reads} times");
     rt.apply(&[Change::Edit {

@@ -199,7 +199,12 @@ impl Shared {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
         let facts = if h.has_manifest() {
-            match h.file_facts(id, &self.analysis, uri, c) {
+            // Core reauthorizes and verifies the bytes on every request. Only
+            // the facts can outlive this read; release the source before decode.
+            match h
+                .read_with_facts(id, &self.analysis, uri, c)
+                .map(|pair| pair.facts)
+            {
                 // The combined encoding can overflow even when one projection fits.
                 // Reauthorize, reacquire both allowances and compute only that projection.
                 Err(Error::BudgetExceeded) if self.working_bytes >= 65536 => {
