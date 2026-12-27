@@ -810,12 +810,12 @@ impl Provider {
                     // An explicit package defeats a short-name collision, but a
                     // local type can itself shadow the first package component.
                     if !args.is_empty() {
-                        let shadowable =
-                            if source.qualified_generic_sites.binary_search(&index).is_ok() {
-                                owner.split('.').next()?
-                            } else {
-                                owner.rsplit('.').next()?
-                            };
+                        let scoped = &source.qualified_generic_sites;
+                        let shadowable = match scoped.binary_search_by_key(&index, |&(i, _)| i) {
+                            Ok(i) if scoped[i].1 => owner.split('.').next()?,
+                            Ok(_) => return None,
+                            Err(_) => owner.rsplit('.').next()?,
+                        };
                         if source.sites.iter().any(|site| {
                             matches!(site.kind, "class" | "interface" | "enum" | "record")
                                 && site.name == shadowable

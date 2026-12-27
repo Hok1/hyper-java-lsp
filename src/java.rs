@@ -107,6 +107,36 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
             format!("{package}.{t}")
         }
     };
+    let record_type = |unit: &mut Unit, node: Node, normalized: String| {
+        let index = unit.sites.len();
+        // Only the outer syntax can establish package qualification. The
+        // normalized owner already lives in types, so store no source strings.
+        if node.kind() == "generic_type"
+            && let Some(outer) = node.named_child(0)
+            && outer.kind() == "scoped_type_identifier"
+            && let Some((head, _)) = text(outer).split_once('.')
+        {
+            let mut masked = imports.contains_key(head) || static_imports.contains_key(head);
+            let mut scope = node.parent();
+            while !masked && let Some(current) = scope {
+                if let Some(params) = field(current, "type_parameters") {
+                    masked = children(params).into_iter().any(|param| {
+                        children(param)
+                            .into_iter()
+                            .find(|part| part.kind() == "type_identifier")
+                            .is_some_and(|name| text(name) == head)
+                    });
+                }
+                scope = current.parent();
+            }
+            let exact = !masked
+                && normalized
+                    .split_once('<')
+                    .is_some_and(|(base, _)| base == text(outer));
+            unit.qualified_generic_sites.push((index, exact));
+        }
+        unit.types.push((index, normalized));
+    };
     while let Some((n, mut owner, anonymous)) = stack.pop() {
         let qualify = |t: &str| -> String {
             if !t.ends_with('>') || !t.contains('<') {
@@ -626,7 +656,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                                     .unwrap()
                                     .encode_utf16()
                                     .count();
-                                record_type(&mut unit, t, text(t), qualify(text(t)));
+                                record_type(&mut unit, t, qualify(text(t)));
                                 if annotated(n, s, &["Autowired", "Resource", "Inject"]) {
                                     unit.injections.insert(
                                         unit.sites.len(),
@@ -722,7 +752,6 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                         record_type(
                             &mut unit,
                             t,
-                            text(t),
                             if identity {
                                 "$argument".into()
                             } else {
@@ -905,24 +934,6 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
     unit.compact();
     unit
 }
-fn record_type(unit: &mut Unit, node: Node, raw: &str, normalized: String) {
-    let index = unit.sites.len();
-    // Qualifiers inside arguments say nothing about the outer type. Require
-    // an actual scoped outer syntax node and the same spelling after binding.
-    if node.kind() == "generic_type"
-        && node
-            .named_child(0)
-            .is_some_and(|outer| outer.kind() == "scoped_type_identifier")
-        && let Some((owner, _)) = raw.split_once('<')
-        && normalized
-            .split_once('<')
-            .is_some_and(|(base, _)| base == owner.trim())
-    {
-        unit.qualified_generic_sites.push(index);
-    }
-    unit.types.push((index, normalized));
-}
-
 fn logger(s: &str, n: Node, owner: &str, call: bool) -> Site {
     let col = s[..n.start_byte()]
         .rsplit('\n')

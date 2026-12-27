@@ -56,9 +56,9 @@ struct Unit {
     base: std::collections::BTreeMap<String, String>,
     chains: std::collections::BTreeMap<usize, Vec<ChainStep>>,
     types: Vec<(usize, String)>,
-    // Sorted site indices only. The normalized type already stores the owner.
+    // Sorted scoped site indices and whether the written owner is unmasked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    qualified_generic_sites: Vec<usize>,
+    qualified_generic_sites: Vec<(usize, bool)>,
     beans: std::collections::BTreeMap<usize, Bean>,
     injections: std::collections::BTreeMap<usize, (String, Option<String>)>,
     #[serde(with = "accessor_map")]
