@@ -65,7 +65,7 @@ H1 仍为草案。Cargo.toml 与 Cargo.lock 锁定 [Core SHA](docs/CORE_REVISION
 
 ## 独立验证
 
-默认构建不引入归档解压依赖。宿主需要为一次定义查询提供显式授权源码条目时，使用 `--features sources-jar`，用法见 [tests/sources.rs](tests/sources.rs)。此入口只消费调用者提供的字节。
+默认构建不引入归档解压依赖。宿主需要为一次定义查询提供显式授权源码条目时，使用 `--features sources-jar`，用法见 [tests/sources.rs](tests/sources.rs)。此入口只消费调用者提供的字节。每页均须由宿主重新确认授权并提供归档。仅搜索一个外部条目时，命中也只返回 partial / inferred，不能证明完整类路径。续页绑定条目 URI 和源码内容，游标不能代替授权，也不能与 query_with_dependency 混用。
 
 ~~~sh
 cargo test --workspace --locked --offline --all-features

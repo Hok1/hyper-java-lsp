@@ -109,6 +109,31 @@ impl Route {
     }
 }
 
+// The tag detects accidental page reuse. Authority comes from the host
+// supplying an authorized entry again on every request, never the cursor.
+fn entry_tag(uri: &str, text: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (uri, text).hash(&mut hash);
+    format!("{:x}:", hash.finish())
+}
+
+fn mark_entry_page(result: &mut Value, prefix: &str, tag: &str) {
+    if result["status"] == "ok" || result["status"] == "partial" {
+        result["status"] = json!("partial");
+        result["complete"] = json!(false);
+        result["reason"] = json!("Only one authorized dependency source was searched");
+        if let Some(cursor) = result["nextCursor"].as_str() {
+            result["nextCursor"] = json!(format!("{prefix}{tag}{cursor}"));
+        }
+        if let Some(items) = result["items"].as_array_mut() {
+            for item in items {
+                item["confidence"] = json!("inferred");
+            }
+        }
+    }
+}
+
 impl Provider {
     /// Replace a base document only after the host has read back its saved contents.
     pub fn confirm_saved(&mut self, uri: &str, text: &str) -> Result<u64, String> {
@@ -236,10 +261,7 @@ impl Provider {
             return Err(Error::BudgetExceeded);
         }
         let _lease = host.reserve(text.len())?;
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        (uri, &text).hash(&mut hash);
-        let tag = format!("{:x}:", hash.finish());
+        let tag = entry_tag(uri, &text);
         if let Some(cursor) = continuation {
             request["cursor"] = json!(cursor.strip_prefix(&tag).ok_or(Error::Stale)?);
         }
@@ -261,19 +283,7 @@ impl Provider {
             return Err(Error::Stale);
         }
         guard()?;
-        if result["status"] == "ok" || result["status"] == "partial" {
-            result["status"] = json!("partial");
-            result["complete"] = json!(false);
-            result["reason"] = json!("Only one authorized dependency source was searched");
-            if let Some(cursor) = result["nextCursor"].as_str() {
-                result["nextCursor"] = json!(format!("dep:{tag}{cursor}"));
-            }
-            if let Some(items) = result["items"].as_array_mut() {
-                for item in items {
-                    item["confidence"] = json!("inferred");
-                }
-            }
-        }
+        mark_entry_page(&mut result, "dep:", &tag);
         Ok(result)
     }
     /// Search one host-authorized source entry for this definition request only.
@@ -287,13 +297,22 @@ impl Provider {
         limit: usize,
     ) -> Result<Value, String> {
         use std::io::{Cursor, Read};
-        let local = self.query(r);
+        let continuation = r["cursor"].as_str().and_then(|v| v.strip_prefix("jar:"));
+        let mut request = r.clone();
+        if continuation.is_some() {
+            request["cursor"] = Value::Null;
+        }
+        let local = self.query(&request);
         if r["operation"] != "definition"
             || local["status"] != "partial"
             || local["items"] != json!([])
-            || !r["cursor"].is_null()
+            || !request["cursor"].is_null()
         {
-            return Ok(local);
+            return if continuation.is_some() {
+                Err("stale".into())
+            } else {
+                Ok(local)
+            };
         }
         let (base, path) = uri
             .strip_prefix("jar:")
@@ -323,18 +342,24 @@ impl Provider {
         if text.len() as u64 > limit {
             return Err("budgetExceeded".into());
         }
+        let tag = entry_tag(uri, &text);
+        if let Some(cursor) = continuation {
+            request["cursor"] = json!(cursor.strip_prefix(&tag).ok_or("stale")?);
+        }
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_java::LANGUAGE.into())
             .map_err(|e| e.to_string())?;
         let unit = parse(&mut parser, &text);
-        Ok(self.search(
-            r,
+        let mut result = self.search(
+            &request,
             &|| false,
             usize::MAX,
             Some((&uri.to_owned(), &unit)),
             false,
-        ))
+        );
+        mark_entry_page(&mut result, "jar:", &tag);
+        Ok(result)
     }
     fn search(
         &self,
