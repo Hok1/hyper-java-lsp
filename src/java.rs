@@ -9,7 +9,7 @@ pub(super) fn parse(parser: &mut Parser, s: &str) -> Unit {
     from_tree(&tree, s)
 }
 pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
-    extract(tree, s, false, false)
+    extract::<false>(tree, s, false, false)
 }
 // The extractor recognizes only annotation names ending in Mapping.
 // Do not infer relevance from file names, packages, or Controller stereotypes.
@@ -22,7 +22,7 @@ pub(super) fn routes(parser: &mut Parser, s: &str) -> Option<Unit> {
     let tree = parser.parse(s, None)?;
     #[cfg(test)]
     drop(timer);
-    Some(extract(&tree, s, true, false))
+    Some(extract::<false>(&tree, s, true, false))
 }
 // The navigation index normalizes explicit java.lang names. Only a
 // diagnostic with a competing package declaration needs their spelling.
@@ -31,9 +31,19 @@ pub(super) fn explicit_types(s: &str) -> Option<Unit> {
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .ok()?;
-    Some(extract(&parser.parse(s, None)?, s, false, true))
+    Some(extract::<false>(&parser.parse(s, None)?, s, false, true))
 }
-fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool) -> Unit {
+// Isolated projection only. Never publish this intermediate as v11.
+#[cfg(test)]
+pub(crate) fn field_candidates(tree: &tree_sitter::Tree, s: &str) -> Unit {
+    extract::<true>(tree, s, false, false)
+}
+fn extract<const SUMMARY: bool>(
+    tree: &tree_sitter::Tree,
+    s: &str,
+    routes_only: bool,
+    explicit: bool,
+) -> Unit {
     #[cfg(test)]
     let _timer = crate::route_probe::start("unit");
     let mut unit = Unit {
@@ -203,6 +213,57 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                 }
                 continue;
             }
+        }
+        if SUMMARY
+            && !matches!(
+                n.kind(),
+                "class_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "record_declaration"
+                    | "field_declaration"
+                    | "formal_parameter"
+            )
+        {
+            if matches!(
+                n.kind(),
+                "method_declaration" | "constructor_declaration" | "method_invocation"
+            ) && let Some(id) = field(n, "name")
+            {
+                let name = text(id);
+                let call = n.kind() == "method_invocation";
+                let col = s[..id.start_byte()]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap()
+                    .encode_utf16()
+                    .count() as u32;
+                // Calls contribute only a role/name pair. No receiver or overload is inferred.
+                unit.sites.push(Site {
+                    kind: if n.kind() == "constructor_declaration" {
+                        "constructor"
+                    } else {
+                        "method"
+                    },
+                    name: name.into(),
+                    owner: if call {
+                        "".into()
+                    } else {
+                        owner.as_str().into()
+                    },
+                    line: id.start_position().row as u32,
+                    col,
+                    end: col + name.encode_utf16().count() as u32,
+                    call,
+                    args: Box::default(),
+                });
+            }
+            for child in children(n).into_iter().rev() {
+                if child.named_child_count() != 0 {
+                    stack.push((child, owner.clone(), anonymous));
+                }
+            }
+            continue;
         }
         let name = field(n, "name");
         if n.kind() == "type_parameter"
@@ -938,7 +999,9 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
     for spans in unit.uses.values_mut() {
         spans.shrink_to_fit()
     }
-    unit.compact();
+    if !SUMMARY {
+        unit.compact();
+    }
     unit
 }
 fn logger(s: &str, n: Node, owner: &str, call: bool) -> Site {
