@@ -417,7 +417,7 @@ fn ruoyi_batches() {
             let mut r = request(&h, "references", 51, 19);
             r.document.as_mut().unwrap().uri = api.to_string();
             r.session_id = id.into();
-            r.limit = 20;
+            r.limit = Some(20);
             let page = collect(&p, &h, &r, &c);
             assert_eq!(page.status, Status::Ok, "{page:?}");
             assert!(page.complete && page.next_cursor.is_none());
