@@ -29,7 +29,12 @@ fn intersects(r: Range, q: &HostedQuery) -> bool {
         .visible
         .is_none_or(|v| r.start < v.end && v.start < r.end)
 }
-fn page<T>(q: &HostedQuery, items: Vec<T>, gap: bool) -> HostedResult<T> {
+fn page<T>(
+    q: &HostedQuery,
+    items: Vec<T>,
+    gap: bool,
+    decode: impl Fn(T) -> Result<Declaration, Status>,
+) -> HostedResult<Declaration> {
     let start = q
         .cursor()
         .unwrap_or("0")
@@ -41,9 +46,48 @@ fn page<T>(q: &HostedQuery, items: Vec<T>, gap: bool) -> HostedResult<T> {
     let end = start.saturating_add(q.scope().limit).min(items.len());
     Ok(Batch {
         next_cursor: (end < items.len()).then(|| end.to_string()),
-        items: items.into_iter().skip(start).take(end - start).collect(),
+        items: items
+            .into_iter()
+            .skip(start)
+            .take(end - start)
+            .map(decode)
+            .collect::<Result<_, _>>()?,
         partial_reason: gap.then(|| "Incomplete Java declarations or unsupported syntax".into()),
     })
+}
+// Borrow the row spans from the v11 buffer. Only materialize strings and
+// nested parameter vectors for this page. Visible queries filter before paging.
+pub(super) fn decode_page(
+    bytes: &[u8],
+    q: &HostedQuery,
+    c: &Cancellation,
+) -> HostedResult<Declaration> {
+    #[derive(serde::Deserialize)]
+    struct Outline<'a> {
+        #[serde(borrow)]
+        rows: Vec<&'a serde_json::value::RawValue>,
+        gap: bool,
+    }
+    let outline: Outline<'_> = serde_json::from_slice(bytes).map_err(|_| Status::Error)?;
+    page(q, outline.rows, outline.gap, |raw| {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        rows::decode(raw.get())
+    })
+}
+impl File {
+    pub(super) fn structure_page(self, q: &HostedQuery) -> HostedResult<Declaration> {
+        page(
+            q,
+            self.rows
+                .into_iter()
+                .filter(|d| intersects(d.range, q))
+                .collect(),
+            self.gap,
+            Ok,
+        )
+    }
 }
 struct Source<'a> {
     s: &'a str,
@@ -311,18 +355,25 @@ impl HostedProvider for JavaProvider {
         if !s.document.uri.ends_with(".java") {
             return Err(Status::Unsupported);
         }
+        if let Some(shared) = &self.shared {
+            // file_facts checks the requested session on manifest handles.
+            // Session::view alone is bound to the owner, not the caller.
+            if !h.has_manifest() {
+                h.read(&s.session_id, &s.document.uri)
+                    .map_err(|_| Status::Error)?;
+            }
+            if s.visible.is_none() {
+                return shared.structure_page(h, q, c);
+            }
+            return shared
+                .declarations(h, &s.session_id, s.document.clone(), c)
+                .map_err(super::status)?
+                .structure_page(q);
+        }
         let snap = h
             .read(&s.session_id, &s.document.uri)
             .map_err(|_| Status::Error)?;
-        let f = self.file(h, &s.session_id, s.document.clone(), &snap.text, c)?;
-        page(
-            q,
-            f.rows
-                .into_iter()
-                .filter(|d| intersects(d.range, q))
-                .collect(),
-            f.gap,
-        )
+        parse(s.document.clone(), &snap.text, c)?.structure_page(q)
     }
     fn relations(&self, h: &Handle, q: &HostedQuery, c: &Cancellation) -> HostedResult<Relation> {
         let rt = self.binding(h, q)?;
@@ -964,6 +1015,11 @@ mod rows {
     struct Ref<'a>(#[serde(with = "Row")] &'a Declaration);
     #[derive(Deserialize)]
     struct Owned(#[serde(with = "Row")] Declaration);
+    pub(super) fn decode(raw: &str) -> Result<Declaration, Status> {
+        serde_json::from_str::<Owned>(raw)
+            .map(|o| o.0)
+            .map_err(|_| Status::Error)
+    }
     pub fn serialize<S: serde::Serializer>(v: &[Declaration], s: S) -> Result<S::Ok, S::Error> {
         s.collect_seq(v.iter().map(Ref))
     }

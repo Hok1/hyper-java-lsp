@@ -388,3 +388,24 @@ class Brand {
         assert_eq!(route.confidence, confidence, "{path}");
     }
 }
+
+#[test]
+fn direct_structure_rejects_foreign_session_before_decoding_draft() {
+    let (rt, java) = setup();
+    let (p, h) = open(&rt, &java, "A");
+    let doc = Document {
+        uri: URI.into(),
+        version: 2,
+    };
+    rt.apply(&[Change::Edit {
+        session: "A".into(),
+        document: doc.clone(),
+        text: "class PrivateDraft {}".into(),
+    }])
+    .unwrap();
+    let epoch = || h.revision();
+    let other = Hosted::new(&h, "B", &epoch, Some(&p));
+    let q = other.query("foreign", doc, None, 20);
+    assert!(HostedProvider::structure(&p, &h, &q, &Cancellation::default()).is_err());
+    assert_eq!(java.parses(), 0);
+}

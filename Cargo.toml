@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "ff1690cae0e8c672ab0d1d1867af7501a6a444ce", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 tree-sitter = "0.25"
 tree-sitter-java = "0.23.5"
 url = "2"
