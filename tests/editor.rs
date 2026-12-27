@@ -2220,6 +2220,9 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         "void local(Long id) { Object java = null; api.run(id); }\r\n",
         "void nested(Long id) { java.util.function.Consumer<Object> f = java -> api.run(id); }\r\n",
         "void loop(Long id, Object[] xs) { for (Object java : xs) api.run(id); }\r\n",
+        "void pattern(Long id, Object o) { if(o instanceof String java) api.run(id); }\r\n",
+        "void resource(Long id) throws Exception { try (AutoCloseable java = null) { api.run(id); }\r\n",
+        "finally { /* safe */ api.run(id); } }\r\n",
         "void ok(Long id) { String s = \"\u{1f600} java\"; /* java */ api.run(id); }\r\n",
         "}"
     );
@@ -2250,7 +2253,7 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
         )
     };
     let report = query(Action::Diagnostics(Scope::File));
-    assert_eq!(report.items.len(), 5);
+    assert_eq!(report.items.len(), 8);
     for item in report.items {
         let Entry::Diagnostic {
             id,
@@ -2266,7 +2269,7 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
             range: location.range,
         });
         assert_eq!(fix.status, Status::Partial);
-        if location.range.start.line < 5 {
+        if location.range.start.line < 7 {
             assert!(
                 fix_ids.is_empty() && fix.items.is_empty(),
                 "unsafe fix on line {}",
@@ -2279,11 +2282,26 @@ fn string_fix_respects_shadowed_java_and_utf16_ranges() {
             assert_eq!(&fix_ids, std::slice::from_ref(id));
             assert_eq!(
                 apply_edits(src, edits).unwrap(),
-                src.replace(
-                    "/* java */ api.run(id)",
-                    "/* java */ api.run(java.lang.String.valueOf(id))"
-                )
+                if location.range.start.line == 7 {
+                    src.replace(
+                        "/* safe */ api.run(id)",
+                        "/* safe */ api.run(java.lang.String.valueOf(id))",
+                    )
+                } else {
+                    src.replace(
+                        "/* java */ api.run(id)",
+                        "/* java */ api.run(java.lang.String.valueOf(id))",
+                    )
+                }
             );
         }
     }
+
+    rt.apply(&[saved(USE,"import static lib.Constants.java; class Caller { Api api; void f(Long id){api.run(id);} }"), saved("file:///fixture/Constants.java","package lib; public class Constants { public static Object java; }")]).unwrap();
+    let imported = query(Action::Diagnostics(Scope::File));
+    assert!(
+        matches!(&imported.items[..],[Entry::Diagnostic{fix_ids,..}] if fix_ids.is_empty()),
+        "{:?}",
+        imported.items
+    );
 }
