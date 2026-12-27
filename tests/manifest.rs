@@ -1023,3 +1023,75 @@ fn project_diagnostics_do_not_rescan_every_target_for_call_free_files() {
         "read callbacks per page: {reads:?}"
     );
 }
+
+#[test]
+fn fluent_chain_reuses_only_the_current_proven_owner() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    const CALL: &str = "file:///fixture/Caller.java";
+    const TEXT: &str = "package app; import lib.Api; class Caller { Api a; void go(Long id){ a.open().ready().box().run(id); } }";
+    struct Fluent(AtomicUsize);
+    impl WorkspaceFiles for Fluent {
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            Files.visit(c, f)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            self.0.fetch_add(1, Relaxed);
+            match uri {
+                API=>Ok("package lib; public interface Api { lib.Api open(); lib.Api ready(); result.Z<Long> box(); void run(Long id); }".into()),
+                CALL=>Ok(TEXT.into()),
+                IMPL=>Ok("package result; public interface Z<T> { void run(T id); }".into()),
+                _=>Files.read(uri)
+            }
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let files = Arc::new(Fluent(AtomicUsize::new(0)));
+    let session = rt.session("S").unwrap();
+    let p = java.provider_with_files(session.clone(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let ticket = || {
+        editor.query(
+            "hover",
+            Some(Document {
+                uri: CALL.into(),
+                version: 1,
+            }),
+            Action::Hover(position(TEXT, TEXT.find("run(").unwrap()).unwrap()),
+            20,
+        )
+    };
+    let c = Cancellation::default();
+    let first = editor.run(ticket(), &c);
+    assert!(
+        matches!(&first.items[..],[Entry::Hover{source,signature,..}] if source.document.uri==IMPL && signature=="run(Long)"),
+        "{:?}",
+        first.items
+    );
+    let reads = files.0.load(Relaxed);
+    // One owner scan, one terminal scan, and fact and delivery reads.
+    assert!(reads <= 2 * 516 + 20, "reads={reads}");
+    rt.apply(&[Change::Edit{session:"S".into(),document:Document{uri:API.into(),version:2},text:"package lib; public interface Api { lib.Api open(); lib.Api ready(Long id); result.Z<Long> box(); void run(Long id); }".into()}]).unwrap();
+    assert_eq!(editor.revalidate(&first, &c), Err(Status::Stale));
+    let p = java.provider_with_files(session, files);
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let editor = Editor::new(&h, "S", &epoch, Some(&p));
+    let missing = editor.run(
+        editor.query(
+            "after",
+            Some(Document {
+                uri: CALL.into(),
+                version: 1,
+            }),
+            Action::Hover(position(TEXT, TEXT.find("run(").unwrap()).unwrap()),
+            20,
+        ),
+        &c,
+    );
+    assert_eq!(missing.status, Status::Partial);
+    assert!(missing.items.is_empty());
+}
