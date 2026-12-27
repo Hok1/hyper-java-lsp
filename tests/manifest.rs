@@ -1488,7 +1488,11 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
             assert!(!page.complete);
         }
         let misses = rt.cache_stats().unwrap().misses - before;
-        assert!(misses < 100, "{op} loaded {misses} failed/cold v11 rows");
+        // Each 48-method record includes the full declaration section.
+        // Even allowing for the source and page overhead, 32 such cold
+        // rows already exceed the entire 499712-byte database.
+        eprintln!("method {op} misses={misses}");
+        assert!(misses <= 32, "{op} loaded {misses} failed/cold v11 rows");
     }
 
     // After the first pass, durable hits should not promote the entire
