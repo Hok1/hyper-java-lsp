@@ -801,6 +801,30 @@ impl Provider {
                                 && x.name == hit.name
                         })
                     });
+            // Type navigation targets the declaration of the outer type. Keep
+            // applied arguments intact for overload resolution and other queries.
+            let typed = r["operation"] == "typeDefinition";
+            let declared_owner = if typed {
+                source.type_at(index).and_then(|ty| {
+                    let (owner, args) = crate::java::applied(ty)?;
+                    // Normalized types don't retain whether the outer name was
+                    // written explicitly or imported. A source-local namesake
+                    // can shadow that import, even when the dependency is granted.
+                    if !args.is_empty() {
+                        let short = owner.rsplit('.').next()?;
+                        if source.sites.iter().any(|site| {
+                            matches!(site.kind, "class" | "interface" | "enum" | "record")
+                                && site.name == short
+                                && site.owner.as_ref() != owner
+                        }) {
+                            return None;
+                        }
+                    }
+                    Some(owner)
+                })
+            } else {
+                None
+            };
             for (uri, f) in visible() {
                 if uri.ends_with(".xml") != to_xml {
                     continue;
@@ -934,9 +958,8 @@ impl Provider {
                         |kind: &str| matches!(kind, "class" | "interface" | "enum" | "record");
                     let type_link = (hit.kind == "type" && declared_type(x.kind))
                         || (x.kind == "type" && declared_type(hit.kind));
-                    let typed = r["operation"] == "typeDefinition";
                     if typed
-                        && (source.type_at(index).map(String::as_str) == Some(x.owner.as_ref())
+                        && (declared_owner == Some(x.owner.as_ref())
                             || hit.kind == "type" && hit.owner == x.owner)
                         && matches!(x.kind, "class" | "record" | "enum" | "interface")
                         || r["operation"] == "implementation"

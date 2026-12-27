@@ -1991,3 +1991,95 @@ fn ruoyi_restore_service_import() {
     assert_ne!(draft, caller);
     assert_eq!(choose_type(&draft, &api, "ISysUs", name), caller);
 }
+
+fn return_type_target(caller: &str, api: &str, line: usize, needle: &str) -> hyper_lsp_core::Page {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[
+        saved(USE, caller),
+        saved(API, api),
+        saved(
+            "file:///fixture/Other.java",
+            "package other; public class CommonResult<T> {}",
+        ),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let row = caller.lines().nth(line).unwrap();
+    let col = row[..row.find(needle).unwrap()].encode_utf16().count();
+    let req=serde_json::from_value(serde_json::json!({
+        "contract":"H1","operation":"typeDefinition","workspaceId":"W","sessionId":"S","revision":h.revision(),
+        "requestId":"type","document":{"uri":USE,"version":1},"position":{"line":line,"character":col}
+    })).unwrap();
+    collect(&p, &h, &req, &Cancellation::default())
+}
+
+#[test]
+fn parameterized_type_definition_uses_declared_owner() {
+    let caller = "package app; import lib.CommonResult; class C { CommonResult<Page<Item>> find(){ return null; } CommonResult<Item> result; }";
+    for needle in ["find(", "result;"] {
+        let page = return_type_target(
+            caller,
+            "package lib; public class CommonResult<T> {}",
+            0,
+            needle,
+        );
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].uri, API);
+        assert_eq!(page.items[0].confidence, Confidence::Exact);
+        let missing = return_type_target(caller, "package lib; public class Item {}", 0, needle);
+        assert!(missing.items.is_empty());
+        assert_eq!(missing.status, Status::Partial);
+    }
+}
+
+#[test]
+#[ignore = "requires authorized mall snapshot"]
+fn mall_brand_generic_return_type() {
+    let root = std::path::Path::new("target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f");
+    let caller = std::fs::read_to_string(
+        root.join("mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java"),
+    )
+    .unwrap();
+    let api = std::fs::read_to_string(
+        root.join("mall-common/src/main/java/com/macro/mall/common/api/CommonResult.java"),
+    )
+    .unwrap();
+    for (line, needle) in [(30, "getList("), (78, "getList("), (89, "getItem(")] {
+        let page = return_type_target(&caller, &api, line, needle);
+        assert!(page.complete && page.next_cursor.is_none(), "{page:?}");
+        assert_eq!(page.status, Status::Ok);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].uri, API);
+        assert_eq!(page.items[0].confidence, Confidence::Exact);
+        assert_eq!(
+            page.items[0].range.start,
+            Position {
+                line: 6,
+                character: 13
+            }
+        );
+        assert_eq!(
+            page.items[0].range.end,
+            Position {
+                line: 6,
+                character: 25
+            }
+        );
+    }
+}
+
+#[test]
+fn nested_type_blocks_a_competing_generic_import() {
+    let caller = "package app; import lib.CommonResult; class C { static class CommonResult<T> {} CommonResult<String> result; }";
+    let page = return_type_target(
+        caller,
+        "package lib; public class CommonResult<T> {}",
+        0,
+        "result;",
+    );
+    assert!(page.items.is_empty(), "{page:?}");
+    assert_eq!(page.status, Status::Partial);
+}
