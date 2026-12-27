@@ -2083,3 +2083,52 @@ fn nested_type_blocks_a_competing_generic_import() {
     assert!(page.items.is_empty(), "{page:?}");
     assert_eq!(page.status, Status::Partial);
 }
+
+#[test]
+fn explicit_generic_owner_survives_nested_namesake() {
+    let caller = "package app; import lib.CommonResult; class C<T extends Number> { static class CommonResult<X> {} lib.CommonResult<T> value; lib.CommonResult<Page<T>> find(){ return null; } CommonResult<lib.CommonResult<T>> local; }";
+    let api = "package lib; public class CommonResult<T> {}";
+    for token in ["value;", "find("] {
+        let page = return_type_target(caller, api, 0, token);
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert!(page.complete && page.next_cursor.is_none());
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].uri, API);
+        assert_eq!(page.items[0].confidence, Confidence::Exact);
+    }
+    let local = return_type_target(caller, api, 0, "local;");
+    assert_eq!(local.status, Status::Partial);
+    assert!(local.items.is_empty());
+}
+
+#[test]
+fn shadowed_package_head_cannot_prove_generic_owner() {
+    let caller = "class C { static class lib {} lib.CommonResult<String> value; }";
+    let page = return_type_target(
+        caller,
+        "package lib; public class CommonResult<T> {}",
+        0,
+        "value;",
+    );
+    assert_eq!(page.status, Status::Partial);
+    assert!(page.items.is_empty());
+}
+
+#[test]
+fn imported_package_head_cannot_prove_generic_owner() {
+    for caller in [
+        "import other.lib; class C { static class CommonResult<T> {} lib.CommonResult<String> value; }",
+        "import other.lib; class C { lib.CommonResult<String> value; }",
+        "import static other.Types.lib; class C { lib.CommonResult<String> value; }",
+        "class C<lib> { lib.CommonResult<String> value; }",
+    ] {
+        let page = return_type_target(
+            caller,
+            "package lib; public class CommonResult<T> {}",
+            0,
+            "value;",
+        );
+        assert!(page.items.is_empty(), "{caller} {page:?}");
+        assert_eq!(page.status, Status::Partial);
+    }
+}

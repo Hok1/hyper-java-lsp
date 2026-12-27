@@ -50,12 +50,16 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
     let mut constructors = Vec::new();
     let mut shadowed = std::collections::HashSet::new();
     let mut static_imports = HashMap::new();
+    let mut wildcard_scopes = Vec::new();
     for d in children(tree.root_node()) {
         let value = text(d).trim_end_matches(';').trim();
         if let Some(p) = value.strip_prefix("package ") {
             package = p.trim()
         }
         if let Some(i) = value.strip_prefix("import ") {
+            if let Some(scope) = i.strip_suffix(".*") {
+                wildcard_scopes.push(scope.strip_prefix("static ").unwrap_or(scope));
+            }
             if let Some((owner, name)) = i.strip_prefix("static ").and_then(|v| v.rsplit_once('.'))
             {
                 static_imports
@@ -106,6 +110,36 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
         } else {
             format!("{package}.{t}")
         }
+    };
+    let record_type = |unit: &mut Unit, node: Node, normalized: String| {
+        let index = unit.sites.len();
+        // Only the outer syntax can establish package qualification. The
+        // normalized owner already lives in types, so store no source strings.
+        if node.kind() == "generic_type"
+            && let Some(outer) = node.named_child(0)
+            && outer.kind() == "scoped_type_identifier"
+            && let Some((head, _)) = text(outer).split_once('.')
+        {
+            let mut masked = imports.contains_key(head) || static_imports.contains_key(head);
+            let mut scope = node.parent();
+            while !masked && let Some(current) = scope {
+                if let Some(params) = field(current, "type_parameters") {
+                    masked = children(params).into_iter().any(|param| {
+                        children(param)
+                            .into_iter()
+                            .find(|part| part.kind() == "type_identifier")
+                            .is_some_and(|name| text(name) == head)
+                    });
+                }
+                scope = current.parent();
+            }
+            let exact = !masked
+                && normalized
+                    .split_once('<')
+                    .is_some_and(|(base, _)| base == text(outer));
+            unit.qualified_generic_sites.push((index, exact));
+        }
+        unit.types.push((index, normalized));
     };
     while let Some((n, mut owner, anonymous)) = stack.pop() {
         let qualify = |t: &str| -> String {
@@ -626,7 +660,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                                     .unwrap()
                                     .encode_utf16()
                                     .count();
-                                unit.types.push((unit.sites.len(), qualify(text(t))));
+                                record_type(&mut unit, t, qualify(text(t)));
                                 if annotated(n, s, &["Autowired", "Resource", "Inject"]) {
                                     unit.injections.insert(
                                         unit.sites.len(),
@@ -719,14 +753,15 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                                         .and_then(|v| field(v, "type"))
                                         .is_some_and(|param| text(param) == text(t))
                             });
-                        unit.types.push((
-                            unit.sites.len(),
+                        record_type(
+                            &mut unit,
+                            t,
                             if identity {
                                 "$argument".into()
                             } else {
                                 qualify(text(t))
                             },
-                        ));
+                        );
                     }
                     let mut target = receiver
                         .filter(|v| text(*v) != "this")
@@ -896,6 +931,9 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
         for (idx, pos, _) in constructors {
             unit.sites[idx].args[pos] = "?".into();
         }
+    }
+    if !unit.qualified_generic_sites.is_empty() {
+        unit.wildcard_scopes = wildcard_scopes.into_iter().map(str::to_owned).collect();
     }
     for spans in unit.uses.values_mut() {
         spans.shrink_to_fit()

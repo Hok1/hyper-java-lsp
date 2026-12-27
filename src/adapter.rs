@@ -804,17 +804,29 @@ impl Provider {
             // Type navigation targets the declaration of the outer type. Keep
             // applied arguments intact for overload resolution and other queries.
             let typed = r["operation"] == "typeDefinition";
+            let mut package_shadow = None;
             let declared_owner = if typed {
                 source.type_at(index).and_then(|ty| {
                     let (owner, args) = crate::java::applied(ty)?;
-                    // Normalized types don't retain whether the outer name was
-                    // written explicitly or imported. A source-local namesake
-                    // can shadow that import, even when the dependency is granted.
+                    // An explicit package defeats a short-name collision, but a
+                    // local type can itself shadow the first package component.
                     if !args.is_empty() {
-                        let short = owner.rsplit('.').next()?;
+                        let scoped = &source.qualified_generic_sites;
+                        let shadowable = match scoped.binary_search_by_key(&index, |&(i, _)| i) {
+                            Ok(i) if scoped[i].1 => {
+                                let head = owner.split('.').next()?;
+                                let (top, _) = source.top_level.first()?;
+                                let package =
+                                    source.sites[*top].owner.rsplit_once('.').map(|(p, _)| p);
+                                package_shadow = Some((package, head));
+                                head
+                            }
+                            Ok(_) => return None,
+                            Err(_) => owner.rsplit('.').next()?,
+                        };
                         if source.sites.iter().any(|site| {
                             matches!(site.kind, "class" | "interface" | "enum" | "record")
-                                && site.name == short
+                                && site.name == shadowable
                                 && site.owner.as_ref() != owner
                         }) {
                             return None;
@@ -878,6 +890,22 @@ impl Provider {
                         return stop("budgetExceeded");
                     }
                     remaining -= 1;
+                    // Check only module-visible declarations, in the existing scan.
+                    // A later shadow must also invalidate earlier emitted targets.
+                    if let Some((package, head)) = package_shadow
+                        && x.name == head
+                        && matches!(x.kind, "class" | "interface" | "record" | "enum")
+                    {
+                        let scope = x.owner.rsplit_once('.').map(|(p, _)| p);
+                        if scope == package
+                            || scope == Some("java.lang")
+                            || scope.is_some_and(|s| source.wildcard_scopes.iter().any(|v| v == s))
+                        {
+                            let mut page = stop("partial");
+                            page["reason"] = json!("A visible type shadows the package qualifier");
+                            return page;
+                        }
+                    }
                     let matches = match r["operation"].as_str() {
                         Some("implementation") => descendants.contains(x.owner.as_ref()),
                         _ => {

@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-// Compute the v9 offsets without allocating a second serialized payload.
+// Compute the section offsets without allocating a second serialized payload.
 struct Count<'a>(usize, &'a Cancellation);
 impl std::io::Write for Count<'_> {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -55,7 +55,7 @@ impl JavaFacts {
         }
         let analysis = Analysis {
             provider: "java".into(),
-            version: 9,
+            version: 10,
             config: format!("java:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
