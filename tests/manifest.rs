@@ -911,3 +911,56 @@ fn h1_reference_pages_across_callers_and_session_edits() {
     assert!(!matches!(denied.status, Status::Ok | Status::Partial));
     assert!(denied.items.is_empty());
 }
+
+#[test]
+fn structure_pages_use_one_authorized_fact_read_beside_delivery_checks() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Inventory(AtomicUsize);
+    impl WorkspaceFiles for Inventory {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            assert_eq!(uri, API);
+            self.0.fetch_add(1, Relaxed);
+            Ok("class Api { int field; void run(Long x){} void run(String x){} }".into())
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let input = Arc::new(Inventory(AtomicUsize::new(0)));
+    let p = java.provider_with_files(rt.session("S").unwrap(), input.clone());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let doc = Document {
+        uri: API.into(),
+        version: 1,
+    };
+    let c = Cancellation::default();
+    let first = v.structure(&v.query("first", doc.clone(), None, 2), &c);
+    assert_eq!(first.status, Status::Partial);
+    assert_eq!(first.items[1].signature.as_deref(), Some("run(Long)"));
+    let next = first.next_query("more").unwrap();
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(v.structure(&next, &cancelled).status, Status::Cancelled);
+    let last = v.structure(&next, &c);
+    assert_eq!(last.status, Status::Partial);
+    assert_eq!(last.items[0].signature.as_deref(), Some("run(String)"));
+    assert_eq!(
+        last.items[0].parent_id.as_ref(),
+        Some(&first.items[0].symbol_id)
+    );
+    assert!(last.next_query("end").is_none());
+    // Three Core source checks and one authorized file_facts per page.
+    let reads = input.0.load(Relaxed);
+    assert!(reads <= 8, "two pages read {reads} times");
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document { version: 2, ..doc },
+        text: "class Api {}".into(),
+    }])
+    .unwrap();
+    assert_eq!(v.structure(&next, &c).status, Status::Stale);
+}
