@@ -560,7 +560,10 @@ fn ruoyi_batches() {
     #[cfg(all(windows, feature = "persistent"))]
     {
         assert_eq!(java.parses(), 0);
-        assert_eq!(rt.cache_stats().unwrap().hits, 1064);
+        // The first pass validates 266 SQLite rows. Three further passes
+        // reauthorize and hash the sources, then reuse Core's leased slots.
+        let stats = rt.cache_stats().unwrap();
+        assert_eq!((stats.hits, stats.misses, stats.writes), (266, 0, 0));
         let profile = paths
             .iter()
             .copied()
@@ -1525,4 +1528,74 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         page.items.is_empty() && !page.complete && page.status != Status::Ok,
         "{page:?}"
     );
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn verified_sqlite_method_targets_are_reauthorized_and_released() {
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(16_000_000));
+    let open = || {
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 64_000_000).unwrap()
+    };
+    let original = "class Z implements Api {public void run(Long id){} }";
+    let changed = "class Z implements Api {public void ran(Long id){} }";
+    assert_eq!(original.len(), changed.len());
+    let c = Cancellation::default();
+    let query = |java: &JavaFacts,
+                 session: &Arc<hyper_lsp_core::shared::Session>,
+                 text: Option<&'static str>| {
+        let mut files = Sources(std::collections::BTreeMap::from([(
+            API,
+            "interface Api {void run(Long id);}",
+        )]));
+        if let Some(text) = text {
+            files.0.insert(IMPL, text);
+        }
+        let p = java.provider_with_files(session.clone(), Arc::new(files));
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        collect(&p, &h, &request(&h, "implementation", 0, 20), &c)
+    };
+    {
+        let rt = open();
+        let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        assert_eq!(query(&java, &s, Some(original)).items[0].uri, IMPL);
+        assert_eq!(java.parses(), 2);
+        assert_eq!(rt.cache_stats().unwrap().writes, 2);
+    }
+    assert_eq!(budget.in_use(), 0);
+    let rt = open();
+    let base = rt.cache_stats().unwrap().reserved_bytes;
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    for _ in 0..3 {
+        assert_eq!(query(&java, &s, Some(original)).items[0].uri, IMPL);
+        assert_eq!(java.parses(), 0);
+        assert_eq!(rt.cache_stats().unwrap().hits, 2);
+    }
+    assert!(budget.in_use() > base);
+    let empty = |page: Page| {
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert!(page.complete && page.items.is_empty() && page.next_cursor.is_none());
+    };
+    empty(query(&java, &s, None));
+    empty(query(&java, &s, Some(changed)));
+    assert_eq!(java.parses(), 1);
+    empty(query(&java, &s, Some(changed)));
+    assert_eq!(java.parses(), 1);
+    println!(
+        "verified Java targets hot={} peak={}",
+        budget.in_use(),
+        budget.peak()
+    );
+    drop(s);
+    assert_eq!(budget.in_use(), base);
+    let s = rt.session("S").unwrap();
+    empty(query(&java, &s, Some(changed)));
+    assert_eq!(java.parses(), 1);
+    let old = s.handle_with_files(Arc::new(Files));
+    rt.try_revoke().unwrap();
+    assert!(old.read_with_facts("S", java.analysis(), IMPL, &c).is_err());
+    assert_eq!(budget.in_use(), 0);
 }
