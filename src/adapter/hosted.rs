@@ -238,11 +238,18 @@ impl JavaProvider {
             parser
                 .set_language(&tree_sitter_java::LANGUAGE.into())
                 .map_err(|_| Error::Invalid)?;
+            let java_unit = |shared: &shared::Shared, uri: &str| {
+                if manifest && r.operation == Operation::WorkspaceSymbol {
+                    shared.scan_unit(h, &r.session_id, uri, c)
+                } else {
+                    shared.unit(h, &r.session_id, uri, c)
+                }
+            };
             for uri in inputs.keys().chain(streamed.iter()) {
                 if !supported(uri) {
                     continue;
                 }
-                // Core reauthorizes nonresident text inside file_facts. Read
+                // Core reauthorizes nonresident text with each fact read. Read
                 // separate snapshots only for version checks and text consumers.
                 if manifest
                     && !route_only
@@ -250,7 +257,7 @@ impl JavaProvider {
                     && r.document.as_ref().is_none_or(|d| d.uri != *uri)
                     && let Some(shared) = &self.shared
                 {
-                    files.insert(uri.clone(), shared.unit(h, &r.session_id, uri, c)?);
+                    files.insert(uri.clone(), java_unit(shared, uri)?);
                     continue;
                 }
                 let transient;
@@ -294,7 +301,7 @@ impl JavaProvider {
                 } else if uri.ends_with(".xml") {
                     mapper(text)
                 } else if let Some(shared) = &self.shared {
-                    shared.unit(h, &r.session_id, uri, c)?
+                    java_unit(shared, uri)?
                 } else {
                     parse(&mut parser, text)
                 };
@@ -480,6 +487,16 @@ impl Attached {
 impl HostServices for Attached {
     fn has_manifest(&self) -> bool {
         self.host.has_manifest()
+    }
+    fn read_with_facts(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<hyper_lsp_core::shared::AnalyzedSnapshot> {
+        self.active()?;
+        self.host.read_with_facts(id, analysis, uri, c)
     }
     fn file_facts(
         &self,

@@ -62,9 +62,8 @@ fn nonresident_interface_arrows() {
 fn manifest_h1_reverse_queries() {
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let session = rt.session("S").unwrap();
-    let p = JavaFacts::install(&rt, 4_000_000)
-        .unwrap()
-        .provider_with_files(session.clone(), Arc::new(Files));
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(session.clone(), Arc::new(Files));
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let c = Cancellation::default();
     for op in ["implementation", "references"] {
@@ -81,6 +80,11 @@ fn manifest_h1_reverse_queries() {
             let second = collect(&p, &h, &next, &c);
             assert_ne!(second.items[0].range, page.items[0].range);
             assert!(second.next_cursor.is_none());
+            // One implementation lookup and two reference pages share the
+            // verified base facts even though no saved source stays resident.
+            assert!(session.handle().list().is_empty());
+            #[cfg(windows)]
+            assert_eq!(java.parses(), 516);
             rt.apply(&[Change::Saved {
                 uri: API.into(),
                 text: "interface Api {}".into(),
@@ -89,6 +93,87 @@ fn manifest_h1_reverse_queries() {
             assert_eq!(collect(&p, &h, &next, &c).status, Status::Stale);
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn warm_manifest_rechecks_grant_and_current_bytes() {
+    struct Grant(Option<&'static str>);
+    impl WorkspaceFiles for Grant {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(API)?;
+            f(IMPL)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                API => Files.read(API),
+                IMPL => self.0.map(Arc::from).ok_or(Error::Denied),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let session = rt.session("S").unwrap();
+    let query = |text| {
+        let p = java.provider_with_files(session.clone(), Arc::new(Grant(text)));
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        collect(
+            &p,
+            &h,
+            &request(&h, "implementation", 0, 20),
+            &Cancellation::default(),
+        )
+    };
+    let original = Some("class Z implements Api {public void run(Long id){} }");
+    let first = query(original);
+    assert_eq!(first.status, Status::Ok);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, IMPL);
+    assert_eq!(query(original).items, first.items);
+    assert_eq!(java.parses(), 2);
+    let denied = query(None);
+    assert!(!matches!(denied.status, Status::Ok | Status::Partial));
+    assert!(denied.items.is_empty() && !denied.complete && denied.next_cursor.is_none());
+    assert_eq!(java.parses(), 2);
+    let changed = query(Some(
+        "\nclass Z implements Api {public void run(Long id){} }",
+    ));
+    assert_eq!(changed.status, Status::Ok);
+    assert_eq!(changed.items.len(), 1);
+    assert_eq!(changed.items[0].range.start.line, 1);
+    assert_eq!(java.parses(), 3);
+    assert!(session.handle().list().is_empty());
+}
+
+#[test]
+fn workspace_scan_does_not_fill_the_shared_budget() {
+    let budget = Arc::new(Budget::new(16_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let p = java.provider_with_files(rt.session("S").unwrap(), Arc::new(Files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let initial = budget.in_use();
+    let mut r: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","workspaceId":"W","sessionId":"S","revision":h.revision(),
+        "operation":"workspaceSymbol","query":"RuN","limit":1,"requestId":"symbols"
+    }))
+    .unwrap();
+    let c = Cancellation::default();
+    let first = collect(&p, &h, &r, &c);
+    assert_eq!(first.status, Status::Ok);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, API);
+    r.cursor = first.next_cursor;
+    assert!(r.cursor.is_some());
+    let last = collect(&p, &h, &r, &c);
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].uri, IMPL);
+    assert!(last.complete && last.next_cursor.is_none());
+    r.query = Some("other".into());
+    assert_eq!(collect(&p, &h, &r, &c).status, Status::Stale);
+    assert_eq!(budget.in_use(), initial);
 }
 
 #[test]
@@ -396,6 +481,8 @@ fn ruoyi_batches() {
         );
     }
     assert!(session.handle().list().is_empty());
+    #[cfg(all(windows, not(feature = "persistent")))]
+    assert_eq!(java.parses(), 266);
     #[cfg(all(windows, feature = "persistent"))]
     {
         assert_eq!(java.parses(), 0);
@@ -953,7 +1040,9 @@ fn structure_pages_use_one_authorized_fact_read_beside_delivery_checks() {
         Some(&first.items[0].symbol_id)
     );
     assert!(last.next_query("end").is_none());
-    // Three Core source checks and one authorized file_facts per page.
+    // Three Core source checks and one authorized joint read per page.
+    #[cfg(windows)]
+    assert_eq!(java.parses(), 1);
     let reads = input.0.load(Relaxed);
     assert!(reads <= 8, "two pages read {reads} times");
     rt.apply(&[Change::Edit {

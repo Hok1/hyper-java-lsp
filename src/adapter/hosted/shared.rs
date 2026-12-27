@@ -169,6 +169,7 @@ pub(super) struct Shared {
 enum Section {
     Routes,
     Unit,
+    Scan,
     Declarations,
 }
 impl Shared {
@@ -199,7 +200,16 @@ impl Shared {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
         let facts = if h.has_manifest() {
-            match h.file_facts(id, &self.analysis, uri, c) {
+            // A bulk symbol scan must not evict the entire interactive working
+            // set. Core's one-shot path still validates and consults SQLite.
+            let result = if matches!(part, Section::Scan) {
+                h.file_facts(id, &self.analysis, uri, c)
+            } else {
+                // Core rechecks the grant and digest. Drop source before decode.
+                h.read_with_facts(id, &self.analysis, uri, c)
+                    .map(|pair| pair.facts)
+            };
+            match result {
                 // The combined encoding can overflow even when one projection fits.
                 // Reauthorize, reacquire both allowances and compute only that projection.
                 Err(Error::BudgetExceeded) if self.working_bytes >= 65536 => {
@@ -243,7 +253,7 @@ impl Shared {
         }
         let section = match part {
             Section::Routes => &bytes[8..routes_end],
-            Section::Unit => &bytes[routes_end..end],
+            Section::Unit | Section::Scan => &bytes[routes_end..end],
             Section::Declarations => &bytes[end..],
         };
         #[cfg(test)]
@@ -282,6 +292,17 @@ impl Shared {
                 Ok(crate::java::from_tree(tree, text).routes)
             })?,
             ..Unit::default()
+        })
+    }
+    pub(super) fn scan_unit(
+        &self,
+        h: &Handle,
+        id: &str,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<Unit> {
+        self.read(uri, c, Section::Scan, (h, id), |tree, text| {
+            Ok(crate::java::from_tree(tree, text))
         })
     }
     pub(super) fn unit(&self, h: &Handle, id: &str, uri: &str, c: &Cancellation) -> Result<Unit> {
