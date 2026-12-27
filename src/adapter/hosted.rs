@@ -345,7 +345,7 @@ impl JavaProvider {
         let state = cache.as_ref().ok_or(Error::Unavailable)?;
         #[cfg(test)]
         let query_timer = crate::route_probe::start("output");
-        let value = query(&state.engine, symbols.map(|scan| scan.page))?;
+        let value = query(&state.engine, symbols.map(|scan| scan.finish(r)))?;
         #[cfg(test)]
         drop(query_timer);
         #[cfg(test)]
@@ -378,6 +378,7 @@ struct SymbolPage {
     needle: String,
     limit: usize,
     skip: usize,
+    matched: usize,
     continuation: String,
 }
 impl SymbolPage {
@@ -390,8 +391,30 @@ impl SymbolPage {
             needle: r.query.as_deref().ok_or(Error::Invalid)?.to_lowercase(),
             limit,
             skip,
+            matched: 0,
             continuation: format!("{tag}{}", skip.saturating_add(limit)),
         })
+    }
+
+    fn finish(mut self, r: &Request) -> Page {
+        // The original H1 search considers all matches, including other pages,
+        // when determining the confidence of a mapper result.
+        if self.matched > 1
+            && (r.document.as_ref().is_some_and(|d| d.uri.ends_with(".xml"))
+                || self
+                    .page
+                    .items
+                    .first()
+                    .is_some_and(|item| item.uri.ends_with(".xml")))
+        {
+            self.page.status = Status::Partial;
+            self.page.complete = false;
+            self.page.reason = Some("ambiguous or incomplete static resolution".into());
+            for item in &mut self.page.items {
+                item.confidence = hyper_lsp_core::Confidence::Inferred;
+            }
+        }
+        self.page
     }
 
     fn consume(&mut self, uri: &str, unit: Unit, c: &Cancellation) -> Result<()> {
@@ -410,6 +433,7 @@ impl SymbolPage {
             if site.call || !site.name.to_lowercase().contains(&self.needle) {
                 continue;
             }
+            self.matched += 1;
             if self.skip > 0 {
                 self.skip -= 1;
             } else if self.page.items.len() == self.limit {
