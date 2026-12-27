@@ -1853,3 +1853,72 @@ fn service_journey(api: &str, caller: &str, declaration: u32, lines: [u32; 2]) {
     .unwrap();
     check(&[]);
 }
+
+fn choose_type(caller: &str, api: &str, prefix: &str, name: &str) -> String {
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, caller), saved(API, api)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let at = caller.rfind(prefix).unwrap() + prefix.len();
+    let page = e.run(
+        e.query(
+            "types",
+            Some(Document {
+                uri: USE.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: position(caller, at).unwrap(),
+                trigger: None,
+            },
+            20,
+        ),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::Partial);
+    let [
+        Entry::Completion {
+            qualified_name,
+            replace,
+            imports,
+            ..
+        },
+    ] = &page.items[..]
+    else {
+        panic!("expected one type: {:?}", page.items)
+    };
+    assert_eq!(qualified_name, name);
+    let mut edits = imports.clone();
+    edits.push(replace.clone());
+    apply_edits(caller, &edits).unwrap()
+}
+
+#[test]
+fn import_keeps_existing_simple_type_bindings() {
+    let api = "package custom; public class String {}";
+    let src = "package app; class Caller { String original; Str next; }";
+    assert_eq!(
+        choose_type(src, api, "Str", "custom.String"),
+        src.replace("Str next", "custom.String next")
+    );
+}
+
+#[test]
+#[ignore = "requires authorized RuoYi snapshot"]
+fn ruoyi_restore_service_import() {
+    let (api, caller) = user_sources();
+    let name = "com.ruoyi.system.service.ISysUserService";
+    let nl = if caller.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let draft = caller
+        .replace(&format!("import {name};{nl}"), "")
+        .replace("ISysUserService userService", "ISysUs userService");
+    assert_ne!(draft, caller);
+    assert_eq!(choose_type(&draft, &api, "ISysUs", name), caller);
+}
