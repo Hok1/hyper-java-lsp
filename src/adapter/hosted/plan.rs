@@ -342,7 +342,7 @@ fn scale() {
                             && use_zero
                             && !uncovered
                             && uri != src
-                            && let Some(target) = zero_target(row, name_id, owner_id, &pool)
+                            && let Some(target) = zero_target(row, name_id, owner_id, &pool.v)
                         {
                             candidates.insert(uri.to_owned(), target);
                         } else if required {
@@ -487,7 +487,7 @@ fn qualifies(r: &Request, source: &Unit) -> bool {
     super::super::site_at(source, pos.line, pos.character as usize)
         .is_some_and(|(_, x)| !x.call && x.args.is_empty())
 }
-fn zero_target(row: &Row, name: u32, owner: u32, pool: &Pool) -> Option<Unit> {
+fn zero_target(row: &Row, name: u32, owner: u32, pool: &[Arc<str>]) -> Option<Unit> {
     if row.needs_imports || row.names.contains(&(owner, 4)) {
         return None;
     }
@@ -499,8 +499,8 @@ fn zero_target(row: &Row, name: u32, owner: u32, pool: &Pool) -> Option<Unit> {
         if (id, ty) == (name, owner) {
             out.sites.push(Site {
                 kind: "method",
-                name: pool.v[id as usize].to_string(),
-                owner: pool.v[ty as usize].clone(),
+                name: pool[id as usize].to_string(),
+                owner: pool[ty as usize].clone(),
                 line,
                 col,
                 end,
@@ -658,7 +658,7 @@ fn differential() {
                     serde_json::from_value(serde_json::to_value(&unit).unwrap()).unwrap();
                 let row = record(&mut pool, copy, &mut [0; 7]);
                 if needed(&row, op, id, ty) {
-                    if use_zero && let Some(target) = zero_target(&row, id, ty, &pool) {
+                    if use_zero && let Some(target) = zero_target(&row, id, ty, &pool.v) {
                         p.files.insert(path, target);
                     } else if let Some(target) = method_target(unit, &key, &owner, r.operation) {
                         p.files.insert(path, target);
