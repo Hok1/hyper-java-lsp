@@ -73,6 +73,26 @@ fn archive_pages_require_the_same_entry_and_fresh_authorization() {
         p.query_with_source(&q, "jar:file:///other.jar!/lib/Api.java", &bytes, 4096)
             .is_err()
     );
+    // A host-granted URI with identical bytes cannot consume archive pages.
+    let grant = hyper_lsp_core::MemoryHost::new("file:///w/", 65536, 1, Default::default())
+        .with_dependencies(std::collections::BTreeMap::from([(
+            uri.into(),
+            "package lib; public interface Api { void run(String s); void run(Long n); }".into(),
+        )]));
+    let c = hyper_lsp_core::Cancellation::default();
+    let foreign = p.query_with_dependency(&q, &grant, uri, &c, 4096).unwrap();
+    assert_eq!(foreign["status"], "stale");
+    assert_eq!(foreign["complete"], false);
+    let mut dep = q.clone();
+    dep["cursor"] = json!(null);
+    let granted = p
+        .query_with_dependency(&dep, &grant, uri, &c, 4096)
+        .unwrap();
+    assert!(granted["nextCursor"].is_string());
+    dep["cursor"] = granted["nextCursor"].clone();
+    let foreign = p.query_with_source(&dep, uri, &bytes, 4096).unwrap();
+    assert_eq!(foreign["status"], "stale");
+    assert_eq!(foreign["items"], json!([]));
     let local = p.query(&q);
     assert_eq!(local["status"], "stale");
     assert_eq!(local["items"], json!([]));
