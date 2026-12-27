@@ -792,7 +792,9 @@ mod projection_tests {
             match u {
                 API => Ok("interface M { void find(Long x); void find(String x); }".into()),
                 CALLER => Ok("class Z { M m; void go(Long n, String s){m.find(n);m.find(s);} }".into()),
-                IMPL => Ok("class A implements M { public void find(String s){} public void find(Long n){} }".into()),
+                IMPL => Ok("class A extends F000 { public void find(String s){} public void find(Long n){} }".into()),
+                "file:///fixture/F000.java" => Ok("abstract class F000 implements M {}".into()),
+                "file:///fixture/F127.java" => Ok("class F127 { void broken(".into()),
                 _ if u.starts_with("file:///fixture/F") => {
                     let name = u.rsplit('/').next().unwrap().trim_end_matches(".java");
                     let fields = (0..96).map(|n| format!("int x{n};")).collect::<String>();
@@ -822,6 +824,10 @@ mod projection_tests {
                 "document":{"uri":src,"version":1},"position":{"line":0,"character":pos},"limit":1,"includeDeclaration":false
             })).unwrap();
             let page = collect(&p, &h, &q, &c);
+            if op == "references" {
+                assert_eq!(page.status, Status::Partial);
+                assert!(!page.complete && page.reason.is_some());
+            }
             assert_eq!(page.items.len(), 1, "{op} {page:?}");
             assert!(page.next_cursor.is_none());
             assert_eq!(page.items[0].uri, dst);
