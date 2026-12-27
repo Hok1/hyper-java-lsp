@@ -556,6 +556,27 @@ impl File {
         )
     }
 
+    pub(super) fn chained_return(&self, owner: &str, name: &str) -> Option<String> {
+        let mut unresolved = BTreeSet::new();
+        let projected = self.specialized(owner, None, &mut unresolved)?;
+        if unresolved.contains(name) {
+            return None;
+        }
+        let mut matching = projected
+            .sites
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.name == name && m.args.is_empty());
+        let (i, _) = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        projected
+            .type_at(i)
+            .filter(|t| t.as_str() != "void")
+            .cloned()
+    }
+
     // Build a query-local method projection, never write instantiated types
     // back into the shared declaration or source facts.
     pub(super) fn specialized(
