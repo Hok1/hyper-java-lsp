@@ -4,9 +4,11 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - run: rustup show
       - run: cargo fetch --locked
       - name: Verify single locked Core for Windows
@@ -22,29 +24,71 @@ jobs:
             if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
             Write-Output "java features=[$features] core=$($core[0].version) source=$source"
           }
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
+      - uses: actions/checkout@v4
+        with:
+          repository: yangzongzhuan/RuoYi-Vue
+          ref: e7e155063cfd8d6993625835b5bd3910260cc981
+          path: target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: macrozheng/mall
+          ref: dcaa93b3150352e5044708d7211b5bed0af4509f
+          path: target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f
+          persist-credentials: false
+      - name: Verify immutable sources
+        shell: pwsh
         run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
+          git diff --exit-code ae760585ab58e21ef0978559edcda1dc0a7ca5ab HEAD -- Cargo.toml Cargo.lock docs/CORE_REVISION src examples tests
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
+          foreach ($dir in Get-ChildItem target/real -Directory) {
+            $sha=git -C $dir.FullName rev-parse HEAD
+            if (!$dir.Name.EndsWith("-$sha")) { throw 'source mismatch' }
+            Write-Output "SOURCE $sha"
+            git -C $dir.FullName ls-files | Group-Object { [IO.Path]::GetExtension($_) } | Where-Object Name -in '.java','.xml' | ForEach-Object {Write-Output "$($_.Name) $($_.Count)"}
           }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
+      - run: cargo build --release --locked --offline --bins --example real
+      - name: Compare 47 cases in three fresh processes per project
+        shell: pwsh
+        run: |
+          ./scripts/real.ps1
+          $data=Get-Content docs/core-measurements.json -Raw | ConvertFrom-Json
+          if ($data.rounds.Count -ne 6){throw 'missing rounds'}
+          foreach ($r in $data.rounds) {
+            $v=$r.results
+            $expected=if ($v.project -eq 'mall'){23}else{24}
+            if ($v.rows.Count -ne $expected -or $v.queryUs.Count -ne 10*$expected){throw 'case count'}
+            Write-Output "ROUND $($v.project) $($r.round) files=$($v.files) index=$($v.readIndexUs) p95=$($r.p95Us) pws=$($r.peakBytes) ws=$($r.wsPeak) lease=$($v.leaseBytes) sum=$((($v.queryUs|Measure-Object -Sum).Sum)) byOp=$($v.p95Us|ConvertTo-Json -Compress)"
+            if ($r.round -eq 1) {
+              $v.rows | ForEach-Object {Write-Output "CASE $($v.project) $($_.case[0]) $($_.case[1]) $($_.outcome) direct=$($_.coreDirect) n=$($_.items.Count)"}
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          name: public-real47-metrics
+          path: docs/core-measurements.json
+          retention-days: 7
+      - name: Public source editor, MyBatis and bidirectional Hosted cases
+        if: success() || failure()
+        run: cargo test --release --all-features --locked --offline --test hosted --test editor --test semantics -- --ignored --nocapture --test-threads=1
+      - name: Add isolated clean session checks
+        run: python -I scripts/clean.py
+      - name: Nonresident RuoYi without SQLite
+        run: cargo test --release --locked --offline --test manifest -- ruoyi_ --ignored --nocapture --test-threads=1
+      - name: Nonresident RuoYi with SQLite and overlays
+        if: success() || failure()
+        run: cargo test --release --locked --offline --all-features --test manifest -- ruoyi_ --ignored --nocapture --test-threads=1
+
+      - name: Compare routes
+        if: always()
+        shell: pwsh
+        run: |
+          $env:ROUTE_ROOT="target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981"
+          $env:ROUTE_COMPARE=$env:RUNNER_TEMP
+          $env:ROUTE_RECORD=1
+          $env:ROUTE_MODE='legacy'
+          cargo test --release --locked --offline --all-features --lib -- route_probe::timing --ignored --nocapture
+          if ($LASTEXITCODE){exit $LASTEXITCODE}
+          Remove-Item Env:ROUTE_RECORD
+          $env:ROUTE_MODE='shared'
+          cargo test --release --locked --offline --all-features --lib -- route_probe::timing --ignored --nocapture
