@@ -239,6 +239,8 @@ impl Modules {
         else {
             return true;
         };
+        #[cfg(test)]
+        crate::route_probe::SCOPE_CHECKS.with(|n| n.set(n.get() + 1));
         let testing = caller.starts_with("src/test/");
         if target.starts_with("src/test/java/") {
             return (std::ptr::eq(start, end) && testing)

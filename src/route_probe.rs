@@ -312,3 +312,38 @@ fn xml_without_a_mapper_element_never_enters_tree_construction() {
     assert_eq!(other["items"], json!([]));
     assert!(!parsed, "built a tree without a possible mapper root");
 }
+
+thread_local! {pub(crate) static SCOPE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[test]
+fn implementation_visits_each_reverse_maven_scope_once() {
+    let mut docs = json!({
+        "lib/pom.xml":"<project><groupId>g</groupId><artifactId>lib</artifactId></project>",
+        "lib/src/main/java/Api.java":"interface Api {void run();}",
+        "app/pom.xml":"<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>",
+        "other/pom.xml":"<project><groupId>g</groupId><artifactId>other</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>test</scope></dependency></dependencies></project>",
+        "other/src/main/java/Hidden.java":"class Hidden implements Api {public void run(){}}",
+        "other/src/test/java/T.java":"class T implements Api {public void run(){}}"
+    });
+    for i in 0..64 {
+        docs[format!("app/src/main/java/Worker{i}.java")] = json!(format!(
+            "class Worker{i} implements Api {{public void run(){{}}}}"
+        ));
+    }
+    let p = crate::create_provider("W", 1, "file:///fixture/", &docs).unwrap();
+    let q = json!({"contract":"H1","requestId":"r","workspaceId":"W","sessionId":"S","revision":1,"operation":"implementation","document":{"uri":"file:///fixture/lib/src/main/java/Api.java","version":1},"limit":200,"position":{"line":0,"character":20}});
+    SCOPE_CHECKS.set(0);
+    let page = p.query(&q);
+    assert_eq!(page["status"], "ok");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 64);
+    assert!(
+        items
+            .iter()
+            .all(|i| i["uri"].as_str().unwrap().contains("/app/"))
+    );
+    assert!(
+        SCOPE_CHECKS.get() <= 4,
+        "{} visibility checks for four scopes",
+        SCOPE_CHECKS.get()
+    );
+}
