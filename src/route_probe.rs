@@ -341,9 +341,24 @@ fn implementation_visits_each_reverse_maven_scope_once() {
             .iter()
             .all(|i| i["uri"].as_str().unwrap().contains("/app/"))
     );
-    assert!(
-        SCOPE_CHECKS.get() <= 4,
-        "{} visibility checks for four scopes",
-        SCOPE_CHECKS.get()
+    assert_eq!(SCOPE_CHECKS.get(), 4);
+}
+
+#[test]
+fn duplicate_coordinates_do_not_share_local_test_sources() {
+    let pom = "<project><groupId>g</groupId><artifactId>same</artifactId></project>";
+    let docs = json!({
+        "first/pom.xml":pom,
+        "second/pom.xml":pom,
+        "first/src/test/java/Foreign.java":"class Foreign implements Api {public void run(){}}",
+        "second/src/test/java/Api.java":"interface Api {void run();}",
+        "second/src/test/java/Local.java":"class Local implements Api {public void run(){}}"
+    });
+    let p = crate::create_provider("W", 1, "file:///fixture/", &docs).unwrap();
+    let page=p.query(&json!({"contract":"H1","requestId":"r","workspaceId":"W","sessionId":"S","revision":1,"operation":"implementation","document":{"uri":"file:///fixture/second/src/test/java/Api.java","version":1},"position":{"line":0,"character":20}}));
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(
+        page["items"][0]["uri"],
+        "file:///fixture/second/src/test/java/Local.java"
     );
 }
