@@ -16,6 +16,11 @@ impl Aliases {
 
 pub(super) fn mapper(s: &str) -> Unit {
     let mut unit = Unit::default();
+    // XML element names are literal. Even a prefixed mapper must contain
+    // ":mapper". Leave comments, namespaces and DTD checks to the parser.
+    if !s.contains("<mapper") && !s.contains(":mapper") {
+        return unit;
+    }
     // Skip only the conventional external mapper declaration. Never enable DTD parsing.
     let mut offset = 0;
     if let Some(start) = s.find("<!DOCTYPE mapper")
