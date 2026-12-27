@@ -904,16 +904,23 @@ impl Provider {
                         continue;
                     }
                     test_gap |= f.syntax_gap;
-                    if competing_types
+                    let shadow = competing_types
                         .iter()
-                        .any(|other| self.modules.visible(uri, other))
-                    {
-                        if f.sites
+                        .any(|other| self.modules.visible(uri, other));
+                    if shadow
+                        && f.sites
                             .iter()
                             .any(|s| s.call && s.name == hit.name && s.owner == hit.owner)
-                        {
-                            shadowed_test_call = true;
-                        }
+                    {
+                        shadowed_test_call = true;
+                    }
+                    if f.competing_imports.iter().any(|(idx, owners)| {
+                        f.sites[*idx].name == hit.name
+                            && owners.iter().any(|owner| owner == hit.owner.as_ref())
+                    }) {
+                        shadowed_test_call = true;
+                    }
+                    if shadow {
                         continue;
                     }
                 } else if uri.contains("/src/test/")
@@ -971,6 +978,9 @@ impl Provider {
                             page["reason"] = json!("A visible type shadows the package qualifier");
                             return page;
                         }
+                    }
+                    if test_caller && f.competing_imports.contains_key(&site_index) {
+                        continue;
                     }
                     let matches = match r["operation"].as_str() {
                         Some("implementation") => descendants.contains(x.owner.as_ref()),

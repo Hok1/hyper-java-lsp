@@ -1286,10 +1286,14 @@ impl WorkspaceFiles for Sources {
 }
 #[test]
 fn production_method_finds_authorized_test_callers_by_reverse_visibility() {
+    check_test_scope(false);
+    check_test_scope(true);
+}
+fn check_test_scope(with_shadow: bool) {
     const CLOCK: &str = "file:///fixture/lib/src/main/java/p/Clock.java";
     const FIRST: &str = "file:///fixture/app/src/test/java/p/AppTest.java";
     const LAST: &str = "file:///fixture/lib/src/test/java/p/ControlledClock.java";
-    let files = Sources(std::collections::BTreeMap::from([
+    let mut files = Sources(std::collections::BTreeMap::from([
         (
             "file:///fixture/app/pom.xml",
             "<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>test</scope></dependency></dependencies></project>",
@@ -1331,6 +1335,13 @@ fn production_method_finds_authorized_test_callers_by_reverse_visibility() {
             "package p; class Other { Clock clock; long now(){return clock.getTime();} }",
         ),
     ]));
+    if !with_shadow {
+        files.0.retain(|uri, _| !uri.contains("/shadow/"));
+        files.0.insert(
+            "file:///fixture/lib/src/test/java/p/Broken.java",
+            "package p; class Broken {void incomplete(",
+        );
+    }
     let at = files.read(CLOCK).unwrap().find("getTime").unwrap() as u32;
     let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
     let p = JavaFacts::install(&rt, 4_000_000)

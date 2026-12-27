@@ -419,18 +419,22 @@ fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Opti
     }
     // Site::accepts checks all same-name overloads, including boxing rivals.
     // Keep order and let search decide ownership, visibility and compatibility.
-    unit.sites.retain(|s| {
-        s.name == name && (!s.call || op == Operation::References)
-            || op == Operation::References
-                && s.owner.as_ref() == owner
-                && matches!(s.kind, "class" | "interface" | "record" | "enum")
-    });
     let mut target = Unit {
         syntax_gap: unit.syntax_gap,
-        sites: unit.sites,
         ..Unit::default()
     };
-    target.sites.shrink_to_fit();
+    for (index, site) in unit.sites.into_iter().enumerate() {
+        let shadow = op == Operation::References
+            && site.owner.as_ref() == owner
+            && matches!(site.kind, "class" | "interface" | "record" | "enum");
+        if shadow || site.name == name && (!site.call || op == Operation::References) {
+            // The selected owner alone is not proof when static imports compete.
+            if let Some(owners) = unit.competing_imports.remove(&index) {
+                target.competing_imports.insert(target.sites.len(), owners);
+            }
+            target.sites.push(site);
+        }
+    }
     if op == Operation::Implementation {
         target.parents = unit.parents;
         target.base = unit.base;
