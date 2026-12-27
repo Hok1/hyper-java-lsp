@@ -93,6 +93,29 @@ fn all_references() {
         55
     );
 }
+#[test]
+fn stdio_references_keep_the_tail_across_ten_thousand_locations() {
+    let first = "class Caller { Api api; void go(){ api.run();";
+    let src = format!("{first}{} }} }}", "\napi.run();".repeat(10_000));
+    let result = session("references", Some(src));
+    let locations = result
+        .as_array()
+        .expect("expected a complete location array");
+    assert_eq!(locations.len(), 10_001);
+    let uri = root().join("app/src/main/java/Caller.java").unwrap();
+    for (line, item) in locations.iter().enumerate() {
+        let col = if line == 0 {
+            first.find("run").unwrap()
+        } else {
+            4
+        };
+        assert_eq!(item["uri"], uri.as_str());
+        assert_eq!(
+            item["range"],
+            json!({"start":{"line":line,"character":col},"end":{"line":line,"character":col+3}})
+        );
+    }
+}
 fn session(op: &str, text: Option<String>) -> Value {
     use std::{io::Write, process::Stdio};
     let mut child = Command::new(BIN)
