@@ -543,22 +543,14 @@ impl EditorProvider for JavaProvider {
                     return Err(Status::Cancelled);
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
-                // Package-private siblings need not share a filename with the type.
-                // Reuse the authorized pass and only decode potential declarations.
-                if diagnostics && !selected.is_empty() && may_declare_scalar(&source.text) {
-                    let sibling = shared.unit(h, &q.session_id, path, c).map_err(status)?;
-                    for &(idx, _) in &sibling.top_level {
-                        let site = &sibling.sites[idx];
-                        if final_scalar(&site.name) {
-                            package_types.insert(site.owner.to_string());
-                        }
-                    }
-                }
-                if !selected.iter().any(|s| {
+                let candidate =
+                    diagnostics && !selected.is_empty() && may_declare_scalar(&source.text);
+                let relevant = selected.iter().any(|s| {
                     source.text.contains(receiver_name(
                         parent.map_or(s.owner.as_ref(), String::as_str),
                     ))
-                }) {
+                });
+                if !candidate && !relevant {
                     continue;
                 }
                 let target = if let [call] = selected.as_slice()
@@ -573,6 +565,17 @@ impl EditorProvider for JavaProvider {
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?
                 };
+                if candidate {
+                    for &(idx, _) in &target.top_level {
+                        let site = &target.sites[idx];
+                        if final_scalar(&site.name) {
+                            package_types.insert(site.owner.to_string());
+                        }
+                    }
+                    if !relevant {
+                        continue;
+                    }
+                }
                 let mut declarations = None;
                 if !generic_owners.is_empty() {
                     for &(idx, _) in &target.top_level {
@@ -706,6 +709,7 @@ impl EditorProvider for JavaProvider {
                     },
                 )?;
             }
+            let explicit = std::cell::OnceCell::new();
             for (call, list, ordinal) in
                 selected.into_iter().zip(&matches).flat_map(|(call, list)| {
                     let n = if diagnostics { call.args.len() } else { 1 };
@@ -803,14 +807,64 @@ impl EditorProvider for JavaProvider {
                             || (call.owner.contains('<')
                                 && caller.shadows_scalar(expected, span(call).start))
                             || declaration.shadows_scalar(expected, location.range.start)
-                            || (!package_types.is_empty()
-                                && (package_types
-                                    .contains(caller.qualify(actual).trim_start_matches('.'))
-                                    || package_types.contains(
-                                        expected_scope.qualify(expected).trim_start_matches('.'),
-                                    )))
                         {
                             continue;
+                        }
+                        if !package_types.is_empty() {
+                            let shadow_actual = package_types
+                                .contains(caller.qualify(actual).trim_start_matches('.'));
+                            let shadow_expected = package_types
+                                .contains(expected_scope.qualify(expected).trim_start_matches('.'));
+                            if shadow_expected
+                                && !call.owner.contains('<')
+                                && !declaration.explicit_parameter(
+                                    location.range.start,
+                                    ordinal,
+                                    expected,
+                                )
+                            {
+                                continue;
+                            }
+                            if shadow_actual || (shadow_expected && call.owner.contains('<')) {
+                                if c.cancelled() {
+                                    return Err(Status::Cancelled);
+                                }
+                                let Some(typed) = explicit
+                                    .get_or_init(|| {
+                                        snap.text
+                                            .contains("java.lang.")
+                                            .then(|| crate::java::explicit_types(&snap.text))
+                                            .flatten()
+                                    })
+                                    .as_ref()
+                                    .and_then(|u| {
+                                        u.sites.iter().find(|s| s.call && span(s) == span(call))
+                                    })
+                                else {
+                                    continue;
+                                };
+                                if shadow_actual
+                                    && typed
+                                        .args
+                                        .get(ordinal)
+                                        .and_then(|arg| arg.strip_prefix("java.lang."))
+                                        != Some(actual.as_str())
+                                {
+                                    continue;
+                                }
+                                if shadow_expected
+                                    && call.owner.contains('<')
+                                    && !declaration
+                                        .bound_arguments(&typed.owner, &call.name)
+                                        .is_some_and(|args| {
+                                            args.get(ordinal)
+                                                .and_then(|arg| arg.strip_prefix("java.lang."))
+                                                == Some(expected.as_str())
+                                        })
+                                {
+                                    continue;
+                                }
+                            }
                         }
                         let Some((arg, arg_span)) = argument(&snap.text, &unit, call, ordinal)
                         else {
