@@ -794,3 +794,88 @@ fn dense_durable_structure() {
         }
     }
 }
+
+#[test]
+fn h1_reference_pages_across_callers_and_session_edits() {
+    const A: &str = "file:///fixture/A.java";
+    const B: &str = "file:///fixture/B.java";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let caller = |name: &str, n: usize| {
+        format!(
+            "class {name} {{Api api; void f(Long id){{\n{} }} }}",
+            "api.run(id);\n".repeat(n)
+        )
+    };
+    rt.apply(&[
+        Change::Saved {
+            uri: API.into(),
+            text: Files.read(API).unwrap(),
+        },
+        Change::Saved {
+            uri: A.into(),
+            text: caller("A", 5003).into(),
+        },
+        Change::Saved {
+            uri: B.into(),
+            text: caller("B", 5003).into(),
+        },
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let c = Cancellation::default();
+    let mut r = request(&h, "references", 0, 20);
+    r.limit = Some(200);
+    let mut tail = r.clone();
+    for page_index in 0..51 {
+        let page = collect(&p, &h, &r, &c);
+        assert_eq!(page.status, Status::Ok);
+        assert!(page.complete);
+        assert_eq!(page.items.len(), if page_index == 50 { 6 } else { 200 });
+        for (i, item) in page.items.iter().enumerate() {
+            let k = page_index * 200 + i;
+            let line = (k % 5003 + 1) as u32;
+            assert_eq!(item.uri, if k < 5003 { A } else { B });
+            assert_eq!(item.confidence, Confidence::Exact);
+            assert_eq!(item.range.start, Position { line, character: 4 });
+            assert_eq!(item.range.end, Position { line, character: 7 });
+        }
+        r.cursor = page.next_cursor;
+        assert_eq!(r.cursor.is_some(), page_index < 50);
+        if page_index == 49 {
+            tail = r.clone();
+            let cancelled = Cancellation::default();
+            cancelled.cancel();
+            let denied = collect(&p, &h, &tail, &cancelled);
+            assert_eq!(denied.status, Status::Cancelled);
+            assert!(denied.items.is_empty());
+        }
+    }
+    assert_eq!(java.parses(), 3);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: B.into(),
+            version: 2,
+        },
+        text: caller("B", 1).into(),
+    }])
+    .unwrap();
+    assert_eq!(collect(&p, &h, &tail, &c).status, Status::Stale);
+    tail.revision = h.revision();
+    assert_eq!(collect(&p, &h, &tail, &c).status, Status::Stale);
+    let mut fresh = request(&h, "references", 0, 20);
+    fresh.limit = Some(200);
+    let first = collect(&p, &h, &fresh, &c);
+    assert_eq!(first.items.len(), 200);
+    assert_eq!(first.items[0].uri, A);
+    assert_eq!(first.items[0].range.start.line, 1);
+    assert_eq!(java.parses(), 4);
+    fresh.cursor = first.next_cursor;
+    assert!(fresh.cursor.is_some());
+    rt.revoke();
+    let denied = collect(&p, &h, &fresh, &c);
+    assert!(!matches!(denied.status, Status::Ok | Status::Partial));
+    assert!(denied.items.is_empty());
+}
