@@ -794,3 +794,120 @@ fn dense_durable_structure() {
         }
     }
 }
+
+#[test]
+fn h1_reference_pages_across_callers_and_session_edits() {
+    const A: &str = "file:///fixture/A.java";
+    const B: &str = "file:///fixture/B.java";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    let caller = |name: &str, n: usize| {
+        format!(
+            "class {name} {{Api api; void f(Long id){{\n{} }} }}",
+            "api.run(id);\n".repeat(n)
+        )
+    };
+    rt.apply(&[
+        Change::Saved {
+            uri: API.into(),
+            text: Files.read(API).unwrap(),
+        },
+        Change::Saved {
+            uri: A.into(),
+            text: caller("A", 5003).into(),
+        },
+        Change::Saved {
+            uri: B.into(),
+            text: caller("B", 5003).into(),
+        },
+    ])
+    .unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let c = Cancellation::default();
+    let mut r = request(&h, "references", 0, 20);
+    r.limit = Some(200);
+    let mut tail = r.clone();
+    for page_index in 0..51 {
+        let page = collect(&p, &h, &r, &c);
+        assert_eq!(page.status, Status::Ok);
+        assert!(page.complete);
+        assert_eq!(page.items.len(), if page_index == 50 { 6 } else { 200 });
+        for (i, item) in page.items.iter().enumerate() {
+            let k = page_index * 200 + i;
+            let line = (k % 5003 + 1) as u32;
+            assert_eq!(item.uri, if k < 5003 { A } else { B });
+            assert_eq!(item.confidence, Confidence::Exact);
+            assert_eq!(item.range.start, Position { line, character: 4 });
+            assert_eq!(item.range.end, Position { line, character: 7 });
+        }
+        r.cursor = page.next_cursor;
+        assert_eq!(r.cursor.is_some(), page_index < 50);
+        if page_index == 49 {
+            tail = r.clone();
+            let cancelled = Cancellation::default();
+            cancelled.cancel();
+            let denied = collect(&p, &h, &tail, &cancelled);
+            assert_eq!(denied.status, Status::Cancelled);
+            assert!(denied.items.is_empty());
+        }
+    }
+    assert_eq!(java.parses(), 3);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: A.into(),
+            version: 2,
+        },
+        text: caller("A", 1).into(),
+    }])
+    .unwrap();
+    assert_eq!(collect(&p, &h, &tail, &c).status, Status::Stale);
+    tail.revision = h.revision();
+    assert_eq!(collect(&p, &h, &tail, &c).status, Status::Stale);
+    let mut fresh = request(&h, "references", 0, 20);
+    fresh.limit = Some(200);
+    let mut after = fresh.clone();
+    let mut count = 0;
+    loop {
+        let page = collect(&p, &h, &after, &c);
+        assert_eq!(page.status, Status::Ok);
+        assert!(page.complete);
+        for item in page.items {
+            assert_eq!(item.uri, if count == 0 { A } else { B });
+            assert_eq!(item.range.start.line, count.max(1));
+            count += 1;
+        }
+        after.cursor = page.next_cursor;
+        if after.cursor.is_none() {
+            break;
+        }
+        assert!(count <= 5004);
+    }
+    assert_eq!(count, 5004);
+    assert_eq!(java.parses(), 4);
+
+    let clean = java.provider(rt.session("clean").unwrap());
+    let other = clean
+        .attach("W", serde_json::Value::Null, 4_000_000)
+        .unwrap();
+    let mut check = request(&other, "references", 0, 20);
+    check.session_id = "clean".into();
+    check.limit = Some(200);
+    fresh.cursor = collect(&p, &h, &fresh, &c).next_cursor;
+    assert!(fresh.cursor.is_some());
+    assert_eq!(check.revision, fresh.revision);
+    check.cursor = fresh.cursor.clone();
+    assert_eq!(collect(&clean, &other, &check, &c).status, Status::Stale);
+    check.cursor = None;
+    let original = collect(&clean, &other, &check, &c);
+    assert_eq!(original.status, Status::Ok);
+    assert_eq!(original.items.len(), 200);
+    assert_eq!(original.items[199].uri, A);
+    assert_eq!(original.items[199].range.start.line, 200);
+    assert_eq!(java.parses(), 4);
+    rt.revoke();
+    let denied = collect(&p, &h, &fresh, &c);
+    assert!(!matches!(denied.status, Status::Ok | Status::Partial));
+    assert!(denied.items.is_empty());
+}
