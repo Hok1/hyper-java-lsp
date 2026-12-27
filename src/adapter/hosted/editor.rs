@@ -1012,19 +1012,19 @@ fn final_scalar(name: &str) -> bool {
     )
 }
 
-struct ImportContext {
+struct ImportContext<'a> {
     package: String,
     existing: Vec<String>,
     reserved: std::collections::BTreeSet<String>,
-    used_types: std::collections::BTreeSet<String>,
+    used_names: std::collections::BTreeSet<&'a str>,
     insertion: Position,
     newline: &'static str,
     leading: bool,
 }
-impl ImportContext {
+impl<'a> ImportContext<'a> {
     fn read(
         parser: &mut tree_sitter::Parser,
-        text: &str,
+        text: &'a str,
         replaced: std::ops::Range<usize>,
     ) -> Outcome<Self> {
         let tree = parser.parse(text, None).ok_or(Status::Error)?;
@@ -1056,19 +1056,21 @@ impl ImportContext {
             }
         }
         let mut reserved = std::collections::BTreeSet::new();
-        let mut used_types = std::collections::BTreeSet::new();
+        let mut used_names = std::collections::BTreeSet::new();
         let mut cursor = tree.walk();
         loop {
             let n = cursor.node();
             // A new single-type import changes resolution throughout this unit.
-            // Preserve other simple type uses, including the head of Outer.Inner.
-            if n.kind() == "type_identifier"
+            // Java also permits simple type names in annotations and expressions
+            // (String.valueOf). Keep ambiguous identifiers conservative.
+            if matches!(n.kind(), "type_identifier" | "identifier")
                 && n.byte_range() != replaced
                 && !n.parent().is_some_and(|p| {
-                    p.kind() == "scoped_type_identifier" && p.start_byte() != n.start_byte()
+                    matches!(p.kind(), "scoped_type_identifier" | "scoped_identifier")
+                        && p.start_byte() != n.start_byte()
                 })
             {
-                used_types.insert(text[n.byte_range()].to_owned());
+                used_names.insert(&text[n.byte_range()]);
             }
             let id = match n.kind() {
                 "class_declaration"
@@ -1108,7 +1110,7 @@ impl ImportContext {
             package,
             existing,
             reserved,
-            used_types,
+            used_names,
             insertion: hyper_lsp_core::position(text, insert).map_err(status)?,
             newline,
             leading: insert > 0 && !text[..insert].ends_with('\n'),
@@ -1131,7 +1133,7 @@ impl ImportContext {
         }
         let would_import =
             !local && package != "java.lang" && !self.existing.iter().any(|s| s == full);
-        let conflict = (would_import && self.used_types.contains(&ty.name))
+        let conflict = (would_import && self.used_names.contains(ty.name.as_str()))
             || self.reserved.contains(&ty.name)
             || self
                 .existing
