@@ -388,6 +388,18 @@ impl HostedProvider for JavaProvider {
 }
 
 impl File {
+    pub(super) fn explicit_parameter(&self, at: Position, ordinal: usize, expected: &str) -> bool {
+        self.rows.iter().any(|r| {
+            r.selection.start == at
+                && r.parameter_types
+                    .as_ref()
+                    .and_then(|args| args.get(ordinal))
+                    .and_then(|arg| arg.as_deref())
+                    .and_then(|ty| ty.strip_prefix("java.lang."))
+                    == Some(expected)
+        })
+    }
+
     pub(super) fn shadows_scalar(&self, name: &str, at: Position) -> bool {
         self.vars.iter().any(|(i, vars)| {
             let range = self.rows[*i].range;
@@ -575,7 +587,7 @@ impl File {
         Some(result)
     }
 
-    fn qualify(&self, name: &str) -> String {
+    pub(super) fn qualify(&self, name: &str) -> String {
         if name.contains('.') {
             name.into()
         } else {

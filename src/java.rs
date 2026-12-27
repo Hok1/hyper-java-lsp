@@ -9,7 +9,7 @@ pub(super) fn parse(parser: &mut Parser, s: &str) -> Unit {
     from_tree(&tree, s)
 }
 pub(super) fn from_tree(tree: &tree_sitter::Tree, s: &str) -> Unit {
-    extract(tree, s, false)
+    extract(tree, s, false, false)
 }
 // The extractor recognizes only annotation names ending in Mapping.
 // Do not infer relevance from file names, packages, or Controller stereotypes.
@@ -22,9 +22,18 @@ pub(super) fn routes(parser: &mut Parser, s: &str) -> Option<Unit> {
     let tree = parser.parse(s, None)?;
     #[cfg(test)]
     drop(timer);
-    Some(extract(&tree, s, true))
+    Some(extract(&tree, s, true, false))
 }
-fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
+// The navigation index normalizes explicit java.lang names. Only a
+// diagnostic with a competing package declaration needs their spelling.
+pub(super) fn explicit_types(s: &str) -> Option<Unit> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .ok()?;
+    Some(extract(&parser.parse(s, None)?, s, false, true))
+}
+fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool) -> Unit {
     #[cfg(test)]
     let _timer = crate::route_probe::start("unit");
     let mut unit = Unit {
@@ -66,7 +75,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
             return i.to_string();
         }
         if let Some(name) = t.strip_prefix("java.lang.").filter(|v| !v.contains('.')) {
-            return name.into();
+            return if explicit { t } else { name }.into();
         }
         if matches!(
             t,
@@ -818,6 +827,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool) -> Unit {
                                             "long"
                                         }
                                         "decimal_integer_literal" => "int",
+                                        "string_literal" if explicit => "java.lang.String",
                                         "string_literal" => "String",
                                         _ => return qualify(lookup(v).unwrap_or("?")),
                                     }

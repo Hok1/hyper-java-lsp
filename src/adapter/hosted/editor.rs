@@ -534,6 +534,7 @@ impl EditorProvider for JavaProvider {
             let mut owners = 0;
             let mut ancestors = Ancestors::default();
             let mut matches = vec![Vec::new(); selected.len()];
+            let mut package_types = std::collections::HashSet::<String>::new();
             for path in paths
                 .iter()
                 .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
@@ -542,11 +543,14 @@ impl EditorProvider for JavaProvider {
                     return Err(Status::Cancelled);
                 }
                 let source = h.read(&q.session_id, path).map_err(status)?;
-                if !selected.iter().any(|s| {
+                let candidate =
+                    diagnostics && !selected.is_empty() && may_declare_scalar(&source.text);
+                let relevant = selected.iter().any(|s| {
                     source.text.contains(receiver_name(
                         parent.map_or(s.owner.as_ref(), String::as_str),
                     ))
-                }) {
+                });
+                if !candidate && !relevant {
                     continue;
                 }
                 let target = if let [call] = selected.as_slice()
@@ -561,6 +565,17 @@ impl EditorProvider for JavaProvider {
                 } else {
                     shared.unit(h, &q.session_id, path, c).map_err(status)?
                 };
+                if candidate {
+                    for &(idx, _) in &target.top_level {
+                        let site = &target.sites[idx];
+                        if final_scalar(&site.name) {
+                            package_types.insert(site.owner.to_string());
+                        }
+                    }
+                    if !relevant {
+                        continue;
+                    }
+                }
                 let mut declarations = None;
                 if !generic_owners.is_empty() {
                     for &(idx, _) in &target.top_level {
@@ -694,6 +709,7 @@ impl EditorProvider for JavaProvider {
                     },
                 )?;
             }
+            let explicit = std::cell::OnceCell::new();
             for (call, list, ordinal) in
                 selected.into_iter().zip(&matches).flat_map(|(call, list)| {
                     let n = if diagnostics { call.args.len() } else { 1 };
@@ -777,15 +793,78 @@ impl EditorProvider for JavaProvider {
                                 c,
                             )
                             .map_err(status)?;
+                        // Applied variables are spelled in the caller. Ordinary
+                        // parameter names are resolved in the declaring package.
+                        let declaration = shared
+                            .declarations(h, &q.session_id, location.document.clone(), c)
+                            .map_err(status)?;
+                        let expected_scope = if call.owner.contains('<') {
+                            &caller
+                        } else {
+                            &declaration
+                        };
                         if caller.shadows_scalar(actual, span(call).start)
                             || (call.owner.contains('<')
                                 && caller.shadows_scalar(expected, span(call).start))
-                            || shared
-                                .declarations(h, &q.session_id, location.document.clone(), c)
-                                .map_err(status)?
-                                .shadows_scalar(expected, location.range.start)
+                            || declaration.shadows_scalar(expected, location.range.start)
                         {
                             continue;
+                        }
+                        if !package_types.is_empty() {
+                            let shadow_actual = package_types
+                                .contains(caller.qualify(actual).trim_start_matches('.'));
+                            let shadow_expected = package_types
+                                .contains(expected_scope.qualify(expected).trim_start_matches('.'));
+                            if shadow_expected
+                                && !call.owner.contains('<')
+                                && !declaration.explicit_parameter(
+                                    location.range.start,
+                                    ordinal,
+                                    expected,
+                                )
+                            {
+                                continue;
+                            }
+                            if shadow_actual || (shadow_expected && call.owner.contains('<')) {
+                                if c.cancelled() {
+                                    return Err(Status::Cancelled);
+                                }
+                                let Some(typed) = explicit
+                                    .get_or_init(|| {
+                                        (snap.text.contains("java.lang.")
+                                            || snap.text.contains('"'))
+                                        .then(|| crate::java::explicit_types(&snap.text))
+                                        .flatten()
+                                    })
+                                    .as_ref()
+                                    .and_then(|u| {
+                                        u.sites.iter().find(|s| s.call && span(s) == span(call))
+                                    })
+                                else {
+                                    continue;
+                                };
+                                if shadow_actual
+                                    && typed
+                                        .args
+                                        .get(ordinal)
+                                        .and_then(|arg| arg.strip_prefix("java.lang."))
+                                        != Some(actual.as_str())
+                                {
+                                    continue;
+                                }
+                                if shadow_expected
+                                    && call.owner.contains('<')
+                                    && !declaration
+                                        .bound_arguments(&typed.owner, &call.name)
+                                        .is_some_and(|args| {
+                                            args.get(ordinal)
+                                                .and_then(|arg| arg.strip_prefix("java.lang."))
+                                                == Some(expected.as_str())
+                                        })
+                                {
+                                    continue;
+                                }
+                            }
                         }
                         let Some((arg, arg_span)) = argument(&snap.text, &unit, call, ordinal)
                         else {
@@ -896,6 +975,24 @@ fn string_conversion(arg: &str, range: Range) -> Option<Edit> {
         expected: arg.into(),
         insert: format!("java.lang.String.valueOf({arg})"),
     })
+}
+
+// A lexical prefilter only. Comments between the keyword and name
+// require checking the parsed unit, as do ordinary declaration candidates.
+fn may_declare_scalar(text: &str) -> bool {
+    ["class", "interface", "enum", "record"]
+        .iter()
+        .any(|keyword| {
+            text.match_indices(keyword).any(|(offset, _)| {
+                let tail = text[offset + keyword.len()..].trim_start();
+                tail.starts_with('/')
+                    || final_scalar(
+                        tail.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                            .next()
+                            .unwrap_or_default(),
+                    )
+            })
+        })
 }
 
 // Distinct final reference types cannot be converted by Java method invocation.

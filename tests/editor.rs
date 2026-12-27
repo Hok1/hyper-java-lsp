@@ -1619,3 +1619,62 @@ fn generic_argument_across_files() {
     .unwrap();
     assert!(report().items.is_empty());
 }
+
+#[test]
+fn package_types_are_not_java_lang_scalars() {
+    let src = "package app; import lib.Api; class Caller { Api<String> text; Api<java.lang.String> explicit; Api<Integer> ids; void f(Long id, java.lang.Long num){ text.put(id); explicit.put(num); ids.put(\"x\"); } }";
+    let api = "package lib; public interface Api<T> { void put(T value); }";
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let facts = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, src), saved(API, api)]).unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let run = |action| {
+        e.run(
+            e.query(
+                "q",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                action,
+                20,
+            ),
+            &c,
+        )
+    };
+    let report = || run(Action::Diagnostics(Scope::File));
+
+    let sibling = "file:///fixture/Types.java";
+    rt.apply(&[saved(
+        sibling,
+        "package other; class String {} class Long extends String {}",
+    )])
+    .unwrap();
+    assert_eq!(report().items.len(), 3);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: sibling.into(),
+            version: 2,
+        },
+        text: "package app; class String {} class Long extends String {}".into(),
+    }])
+    .unwrap();
+    let page = report();
+    assert_eq!(page.status, Status::Partial);
+    assert!(
+        matches!(&page.items[..], [Entry::Diagnostic {location, ..}, Entry::Diagnostic {location: literal, message, ..}] if location.range.start == position(src,src.find("put(num)").unwrap()).unwrap() && literal.range.start == position(src,src.rfind("put").unwrap()).unwrap() && message == "Expected Integer, received String"),
+        "legal widening conversion: {:?}",
+        page.items
+    );
+    rt.apply(&[Change::Close {
+        session: "S".into(),
+        uri: sibling.into(),
+    }])
+    .unwrap();
+    assert_eq!(report().items.len(), 3);
+}
