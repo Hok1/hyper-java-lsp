@@ -49,7 +49,7 @@ impl JavaProvider {
             return Err(Error::Invalid);
         }
         let query = r.query.as_deref().ok_or(Error::Invalid)?;
-        self.with_engine(h, r, c, |engine| {
+        self.with_engine(h, r, c, |engine, _| {
             // with_engine has already selected this session's authorized snapshots.
             // Core paginates the complete batch. Avoid a JSON round trip per page.
             let mut facts = Vec::new();
@@ -98,7 +98,10 @@ impl JavaProvider {
             _ if r.position.is_none() || r.document.is_none() => return Err(Error::Invalid),
             _ => {}
         }
-        self.with_engine(h, r, c, |engine| {
+        self.with_engine(h, r, c, |engine, symbols| {
+            if let Some(page) = symbols {
+                return Ok(page);
+            }
             let req = serde_json::to_value(r).map_err(|_| Error::Invalid)?;
             let value = engine.search(&req, &|| c.cancelled(), usize::MAX, None, true);
             serde_json::from_value(value).map_err(|_| Error::Invalid)
@@ -109,7 +112,7 @@ impl JavaProvider {
         h: &Handle,
         r: &Request,
         c: &Cancellation,
-        query: impl FnOnce(&Provider) -> Result<T>,
+        query: impl FnOnce(&Provider, Option<Page>) -> Result<T>,
     ) -> Result<T> {
         if r.contract != "H1"
             || r.request_id.is_empty()
@@ -206,6 +209,11 @@ impl JavaProvider {
         }
         #[cfg(test)]
         let build_timer = crate::route_probe::start("build");
+        let mut symbols = if manifest && r.operation == Operation::WorkspaceSymbol {
+            Some(SymbolPage::new(r, runtime.generation)?)
+        } else {
+            None
+        };
         if !cache
             .as_ref()
             .is_some_and(|old| old.route_only == route_only && old.matches(r, &inputs))
@@ -245,6 +253,15 @@ impl JavaProvider {
                     shared.unit(h, &r.session_id, uri, c)
                 }
             };
+            let mut accept =
+                |files: &mut BTreeMap<String, Unit>, uri: &str, unit: Unit| -> Result<()> {
+                    if let Some(scan) = &mut symbols {
+                        scan.consume(uri, unit, c)
+                    } else {
+                        files.insert(uri.to_owned(), unit);
+                        Ok(())
+                    }
+                };
             for uri in inputs.keys().chain(streamed.iter()) {
                 if !supported(uri) {
                     continue;
@@ -257,7 +274,7 @@ impl JavaProvider {
                     && r.document.as_ref().is_none_or(|d| d.uri != *uri)
                     && let Some(shared) = &self.shared
                 {
-                    files.insert(uri.clone(), java_unit(shared, uri)?);
+                    accept(&mut files, uri, java_unit(shared, uri)?)?;
                     continue;
                 }
                 let transient;
@@ -305,7 +322,7 @@ impl JavaProvider {
                 } else {
                     parse(&mut parser, text)
                 };
-                files.insert(uri.clone(), unit);
+                accept(&mut files, uri, unit)?;
             }
             modules.resolve();
             let engine = Provider {
@@ -328,7 +345,7 @@ impl JavaProvider {
         let state = cache.as_ref().ok_or(Error::Unavailable)?;
         #[cfg(test)]
         let query_timer = crate::route_probe::start("output");
-        let value = query(&state.engine)?;
+        let value = query(&state.engine, symbols.map(|scan| scan.page))?;
         #[cfg(test)]
         drop(query_timer);
         #[cfg(test)]
@@ -354,6 +371,60 @@ impl JavaProvider {
         Ok(value)
     }
 }
+// Manifest workspace symbols need no cross-file resolution. Consume the
+// sorted inventory one file at a time, including files after the page fills.
+struct SymbolPage {
+    page: Page,
+    needle: String,
+    limit: usize,
+    skip: usize,
+    continuation: String,
+}
+impl SymbolPage {
+    fn new(r: &Request, generation: u64) -> Result<Self> {
+        let req = serde_json::to_value(r).map_err(|_| Error::Invalid)?;
+        let (tag, skip) = super::page_position(&req, generation).ok_or(Error::Stale)?;
+        let limit = r.limit.unwrap_or(50);
+        Ok(Self {
+            page: r.page(Status::Ok, vec![]),
+            needle: r.query.as_deref().ok_or(Error::Invalid)?.to_lowercase(),
+            limit,
+            skip,
+            continuation: format!("{tag}{}", skip.saturating_add(limit)),
+        })
+    }
+
+    fn consume(&mut self, uri: &str, unit: Unit, c: &Cancellation) -> Result<()> {
+        if unit.syntax_gap {
+            self.page.status = Status::Partial;
+            self.page.complete = false;
+            self.page.reason = Some("Java syntax errors may hide additional matches".into());
+        }
+        for site in &unit.sites {
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if self.page.next_cursor.is_some() {
+                break;
+            }
+            if site.call || !site.name.to_lowercase().contains(&self.needle) {
+                continue;
+            }
+            if self.skip > 0 {
+                self.skip -= 1;
+            } else if self.page.items.len() == self.limit {
+                self.page.next_cursor = Some(std::mem::take(&mut self.continuation));
+            } else {
+                self.page.items.push(
+                    serde_json::from_value(super::symbol_value(uri, site))
+                        .map_err(|_| Error::Invalid)?,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 // Older hosts only expose resident inputs. An interrupted manifest must
 // never become a successful query against just that resident subset.
 fn inventory(h: &Handle, id: &str, revision: u64, c: &Cancellation) -> Result<(Vec<String>, bool)> {

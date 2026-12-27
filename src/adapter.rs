@@ -2,6 +2,45 @@ use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+fn page_position(r: &Value, generation: u64) -> Option<(String, usize)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    generation.hash(&mut hash);
+    for key in [
+        "workspaceId",
+        "revision",
+        "sessionId",
+        "operation",
+        "query",
+        "document",
+        "position",
+        "includeDeclaration",
+        "limit",
+    ] {
+        r[key].hash(&mut hash)
+    }
+    let tag = format!("{:x}-", hash.finish());
+    let offset = if r["cursor"].is_null() {
+        0
+    } else {
+        r["cursor"]
+            .as_str()?
+            .strip_prefix(&tag)?
+            .parse::<usize>()
+            .ok()?
+    };
+    Some((tag, offset))
+}
+
+fn symbol_value(uri: &str, x: &Site) -> Value {
+    json!({
+        "uri":uri,"name":x.name,"kind":x.kind,"detail":x.owner.as_ref(),
+        "confidence":"exact","providerId":"java",
+        "range":{"start":{"line":x.line,"character":x.col},"end":{"line":x.line,"character":x.end}}
+    })
+}
+
 pub struct Provider {
     modules: maven::Modules,
     generation: u64,
@@ -430,32 +469,7 @@ impl Provider {
         let mut inferred = false;
         let mut items: Vec<Value> = vec![];
         let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        self.generation.hash(&mut hash);
-        for key in [
-            "workspaceId",
-            "revision",
-            "sessionId",
-            "operation",
-            "query",
-            "document",
-            "position",
-            "includeDeclaration",
-            "limit",
-        ] {
-            r[key].hash(&mut hash)
-        }
-        let tag = format!("{:x}-", hash.finish());
-        let offset = if r["cursor"].is_null() {
-            0
-        } else if let Some(i) = r["cursor"]
-            .as_str()
-            .and_then(|s| s.strip_prefix(&tag))
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            i
-        } else {
+        let Some((tag, offset)) = page_position(r, self.generation) else {
             return stop("stale");
         };
         let mut total = 0;
@@ -485,9 +499,7 @@ impl Provider {
                     }
                     remaining -= 1;
                     if !x.call && x.name.to_lowercase().contains(&q) {
-                        emit(
-                            &|| json!({"uri":uri,"name":x.name,"kind":x.kind,"detail":x.owner.as_ref(),"confidence":"exact","providerId":"java","range":{"start":{"line":x.line,"character":x.col},"end":{"line":x.line,"character":x.end}}}),
-                        );
+                        emit(&|| symbol_value(uri, x));
                     }
                 }
             }
