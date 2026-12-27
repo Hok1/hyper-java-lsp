@@ -43,7 +43,7 @@ jobs:
           $p.WaitForExit()
           $r=Get-Content result.json -Raw | ConvertFrom-Json
           Write-Output "REAL files=$($r.files) lease=$($r.leaseBytes) read=$($r.readIndexUs) ws=$peak p95=$($r.p95Us | ConvertTo-Json -Compress) us=$($r.queryUs -join ',')"
-          $r.rows | Group-Object outcome,coreDirect | Select-Object Name,Count
+          $r.rows | Group-Object outcome,coreDirect | ForEach-Object {Write-Output "RESULT $($_.Name) count=$($_.Count)"}
           if ($p.ExitCode -or $r.rows.Count -ne 24){throw 'navigation'}
       - name: Authorized public tests
         if: always()
@@ -63,4 +63,11 @@ jobs:
           cargo test --release --locked --offline --all-features --lib -- route_probe::timing --ignored --nocapture
       - name: Delivery probes
         if: always()
-        run: cargo test --release --locked --offline --all-features --test manifest -- page_cost delivery_controls --nocapture --test-threads=1
+        shell: pwsh
+        run: |
+          foreach ($mode in 'direct-arc','collect-arc','direct-copy','collect-copy') {
+            $env:PROBE=$mode
+            cargo test --release --locked --offline --all-features --test manifest -- page_cost --nocapture --test-threads=1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          cargo test --release --locked --offline --all-features --test manifest -- delivery_controls --nocapture --test-threads=1
