@@ -700,3 +700,78 @@ impl HostServices for Attached {
 }
 mod editor;
 mod views;
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use hyper_lsp_core::{
+        Budget, collect,
+        shared::{Runtime, WorkspaceFiles},
+    };
+    const API: &str = "file:///fixture/M.java";
+    const CALLER: &str = "file:///fixture/Z.java";
+    const IMPL: &str = "file:///fixture/A.java";
+    struct Project;
+    impl WorkspaceFiles for Project {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for i in 0..128 {
+                f(&format!("file:///fixture/F{i}.java"))?;
+            }
+            f(IMPL)?;
+            f(API)?;
+            f(CALLER)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            Ok(match u {
+                API=>"interface M { void find(Long x); void find(String x); }".into(),
+                CALLER=>"class Z { M m; void go(Long n, String s){m.find(n);m.find(s);} }".into(),
+                IMPL=>"class A implements M { public void find(String s){} public void find(Long n){} }".into(),
+                _ if u.starts_with("file:///fixture/F")=>{
+                    let name=u.rsplit('/').next().unwrap().trim_end_matches(".java");
+                    let fields=(0..96).map(|n| format!("int x{n};")).collect::<String>();
+                    format!("class {name} {{ {fields} }}").into()
+                }
+                _=>return Err(Error::Denied)
+            })
+        }
+    }
+    #[test]
+    fn method_pages_drop_unrelated_sites_before_resolution() {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+        let p = JavaFacts::install(&rt, 4_000_000)
+            .unwrap()
+            .provider_with_files(rt.session("S").unwrap(), Arc::new(Project));
+        let h = p.attach("W", Value::Null, 4_000_000).unwrap();
+        let c = Cancellation::default();
+        let mut resident = vec![];
+        for (op, src, dst, needle) in [
+            ("definition", CALLER, API, "find(Long"),
+            ("implementation", API, IMPL, "find(Long"),
+            ("references", API, CALLER, "find(n)"),
+        ] {
+            let pos = Project.read(src).unwrap().find("find").unwrap();
+            let q:Request=serde_json::from_value(serde_json::json!({
+                "contract":"H1","operation":op,"workspaceId":"W","sessionId":"S","revision":h.revision(),"requestId":"x",
+                "document":{"uri":src,"version":1},"position":{"line":0,"character":pos},"limit":1,"includeDeclaration":false
+            })).unwrap();
+            let page = collect(&p, &h, &q, &c);
+            assert_eq!(page.items.len(), 1, "{op} {page:?}");
+            assert!(page.next_cursor.is_none());
+            assert_eq!(page.items[0].uri, dst);
+            assert_eq!(
+                page.items[0].range.start.character as usize,
+                Project.read(dst).unwrap().find(needle).unwrap()
+            );
+            resident.push(
+                p.with_engine(&h, &q, &c, |engine, _| {
+                    Ok(engine.files.values().map(|u| u.sites.len()).sum::<usize>())
+                })
+                .unwrap(),
+            );
+        }
+        assert!(
+            resident.iter().all(|&n| n < 32),
+            "retained sites {resident:?}"
+        );
+    }
+}
