@@ -416,7 +416,10 @@ impl MethodScan {
         // Direct method names are read verbatim from the tree. Preserve
         // annotation-generated accessors, test-source owner shadowing and
         // every parent edge, including intermediaries with no matching name.
-        if text.contains(&self.name) || text.contains('@') || text.contains(r"\u") {
+        // java::from_tree only synthesizes accessors from lombok.* imports
+        // or qualified annotations. Keep any Lombok spelling conservatively,
+        // without treating Javadoc tags and @Override as code generators.
+        if text.contains(&self.name) || text.contains("lombok") || text.contains(r"\u") {
             return true;
         }
         match op {
