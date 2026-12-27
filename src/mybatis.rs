@@ -26,6 +26,8 @@ pub(super) fn mapper(s: &str) -> Unit {
     {
         offset = s.len() - rest.len();
     }
+    #[cfg(test)]
+    let _timer = crate::route_probe::start("mapper");
     let Ok(xml) = roxmltree::Document::parse(&s[offset..]) else {
         return unit;
     };

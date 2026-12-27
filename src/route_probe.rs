@@ -283,3 +283,32 @@ fn selective_routes() {
     }
     assert_eq!(j.parses(), 2);
 }
+
+#[test]
+fn xml_without_a_mapper_element_never_enters_tree_construction() {
+    let search = |xml: &str| {
+        STAGES.with(|stages| stages.borrow_mut().clear());
+        let provider =
+            crate::create_provider("W", 1, "file:///fixture/", &json!({"config.xml":xml})).unwrap();
+        let page = provider.query(&json!({"contract":"H1","requestId":"xml","workspaceId":"W","sessionId":"S","revision":1,"operation":"workspaceSymbol","query":"find"}));
+        assert_eq!(page["status"], "ok");
+        (
+            page,
+            STAGES.with(|stages| stages.borrow().contains_key("mapper")),
+        )
+    };
+    let (mapped, parsed) = search(
+        r#"<?xml version="1.0"?>
+<!DOCTYPE mapper SYSTEM "mybatis-3-mapper.dtd">
+<mapper
+ namespace="p.Dao"><select id="find">select 1</select></mapper>"#,
+    );
+    assert!(parsed);
+    assert_eq!(mapped["items"][0]["name"], "find");
+    // A qualified local name must also reach the existing namespace checks.
+    assert!(search(r#"<m:mapper xmlns:m="urn:example" namespace="p.Dao"/>"#).1);
+    let (other, parsed) =
+        search("<configuration><property><name>mapper.enabled</name></property></configuration>");
+    assert_eq!(other["items"], json!([]));
+    assert!(!parsed, "built a tree without a possible mapper root");
+}
