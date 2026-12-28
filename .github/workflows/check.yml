@@ -1,14 +1,44 @@
-name: Parameterized navigation
+name: Disposable Java method projection and full provider comparison
 on:
   push:
-    branches: [bench/parameterized-red]
+    branches: [bench/parameterized-scale]
 permissions:
   contents: read
 jobs:
-  probe:
+  compare:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - run: cargo test --release --locked -j1 --features persistent --test persistent parameterized_tail -- --ignored --nocapture
+      - uses: actions/checkout@v4
+        with:
+          repository: Hok1/hyper-lsp-core
+          ref: 7b579ff26de9fe5562e275ec65ef1ae980797bc2
+          path: core
+          persist-credentials: false
+      - run: |
+          cargo fetch --locked
+          if ($LASTEXITCODE){exit 1}
+          ./scripts/memory.ps1
+          $ErrorActionPreference='Stop'
+          $events=cargo test --release --locked --offline -j1 --features persistent --test persistent --no-run --message-format=json
+          if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
+          $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'persistent'}).executable
+          $variant='tail'
+          $p=Start-Process -FilePath $exe -ArgumentList 'parameterized_tail','--ignored','--nocapture' -PassThru -NoNewWindow -RedirectStandardOutput "$variant.log"
+          $ws=0L
+          $private=0L
+          $cpu=0
+          while(!$p.HasExited){
+            $p.Refresh()
+            $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+            $private=[Math]::Max($private,[JavaMemory]::PrivateWorkingSet($p.Handle))
+            $cpu=[Math]::Max([double]$cpu,[double]$p.TotalProcessorTime.TotalMilliseconds)
+            Start-Sleep -Milliseconds 15
+          }
+          $p.WaitForExit()
+          Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
+          Get-Content "$variant.log" | Select-String -NoEmphasis '^(PARAM |MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES |PROBES )'
+          if ($p.ExitCode){Get-Content "$variant.log" -Tail 12;throw "provider failure"}

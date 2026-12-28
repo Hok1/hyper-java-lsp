@@ -1,3 +1,5 @@
+#[path="../../core/src/digest.rs"] mod digest;
+use hyper_lsp_core::hosted::Hosted;
 use hyper_java_lsp::JavaFacts;
 use hyper_lsp_core::{shared::WorkspaceFiles, *};
 use std::collections::BTreeMap;
@@ -7,10 +9,10 @@ use std::sync::{
 };
 
 const CALL: &str = "class Usage { void go(Api api) { api.run(); } }";
-const USAGE: &str = "file:///fixture/Usage.java";
+const USAGE: &str = "file:///fixture/Caller.java";
 const ROOT: &str = "file:///fixture/";
 const API: &str = "file:///fixture/Api.java";
-const Z: &str = "file:///fixture/Z.java";
+const Z: &str = "file:///fixture/zzImpl0.java";
 const Y: &str = "file:///fixture/Y.java";
 const MID: &str = "file:///fixture/Mid.java";
 const XL: &str = "file:///fixture/Mapper.xml";
@@ -23,48 +25,7 @@ struct Event {
 }
 impl WorkspaceFiles for Event {
     fn confirmed_digest(&self, uri: &str) -> Result<Option<[u8; 32]>> {
-        // Known SHA-256 of the fixture texts. A missing stamp is deliberately
-        // unproven, so an unseen or changed document must remain a candidate.
-        let hex = match self.docs.get(uri).ok_or(Error::Denied)?.as_ref() {
-            r#"interface Api {void run();}"# => {
-                "4ae39d8dc87f555ff506ff677f87bc734690d1dc51f37823e722c8761a0bc01c"
-            }
-            r#"abstract class Mid implements Api {}"# => {
-                "4d3eaddb37ce152b59a2e58f1d2be7ed6bae122d41cef1e4cbb805f4dd81ef64"
-            }
-            r#"class Z extends Mid {public void run(){}}"# => {
-                "03a45c59377e03233ac346f24d393272ace481578fb2dcb56da22d6d1160cc9b"
-            }
-            r#"class Z extends Mid {public void ran(){}}"# => {
-                "ae5f261334cdb9384a3ffe180c56873e796ec29a386382f37fc9575712bd363f"
-            }
-            r#"class Added extends Mid {public void run(){}}"# => {
-                "30601703488351817fbad7595fd488d1ece913e356ad44ac5330c5ca786c6cbd"
-            }
-            r#"class Y {}"# => "3f1724a4dbbdd5f242094d607047963746b2dbb8ea837d2ae67f0ab48d3eaf05",
-            r#"// unrelated"# => "04e107a2a4deeefe2d5c6e257a8a13ca593f1abab904ca2e4ddcc5d8f3b304bb",
-            r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"# => {
-                "32ab70b5e803e5071feb6e907b64df4136b1d6331e2726e8d740425da2ffce61"
-            }
-            r#"package q; import static p.A.act; import static p.B.act; class Usage { void go(){act();} }"# => {
-                "ed1e56bc5940c0780ccaa73340b50da3845720ee8d4d0aa2ef3bd1e60dd06516"
-            }
-            CALL => "2de4aa6d331df4bfbcd430608eb5f1ba25df14cb7d34511645eb87897018d199",
-            r#"interface Api { void pick(int i); void pick(String s); }"# => {
-                "04e16bd1cd95d3aadb6b041abb63a6ef532064ba48e25058b9a69ef1d00e9952"
-            }
-            r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"# => {
-                "01ddb36f51be428c15ffe7d5634b537ff68fb4122c1f223b8afc910eac72a26d"
-            }
-            r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"# => {
-                "73eb44b7121f788858a40f7cef78ee2ec15c5f9fdd79c52007302360d244e6d8"
-            }
-            r#"// filler"# => "8d49c52b5074b3555a01ddd22b58241a67c6b759524cd5521f8672428805a88b",
-            _ => return Ok(None),
-        };
-        Ok(Some(std::array::from_fn(|i| {
-            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()
-        })))
+        digest::digest(self.docs.get(uri).unwrap().as_bytes()).map(Some)
     }
     fn trusted_epoch(&self) -> Option<u64> {
         let n = self.epoch.load(Relaxed);
@@ -611,21 +572,10 @@ fn missing_java_reuses_parser_minimum_after_reopen() {
     assert!(rt.cache_stats().unwrap().hits > 0);
 }
 
-const PARAM: [(&str, &str); 4] = [
-    (
-        API,
-        r#"interface Api { void pick(int i); void pick(String s); }"#,
-    ),
-    (MID, r#"abstract class Mid implements Api {}"#),
-    (
-        Z,
-        r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"#,
-    ),
-    (
-        USAGE,
-        r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"#,
-    ),
-];
+const PARAM:[(&str,&str);3]=[
+(API,"interface Api { void run(Long id); }"),
+(Z,"class Impl0 implements Api { public void run(Long id) {} }"),
+(USAGE,"class Caller { Api api; void call(Long id){ api.run(id); } }")];
 #[test]
 fn parameterized_navigation() {
     parameterized(100);
@@ -637,7 +587,7 @@ fn parameterized_tail() {
 }
 fn parameterized(noise: usize) {
     let dir = super::Cache::new();
-    let rt = dir.open("W").unwrap();
+    let rt=hyper_lsp_core::shared::Runtime::open_managed("W",ROOT,Arc::new(Budget::new(100_000_000)),&dir.0,3<<30).unwrap();
     let java = JavaFacts::install(&rt, 1_000_000).unwrap();
     let s = rt.session("S").unwrap();
     let c = Cancellation::default();
@@ -646,8 +596,11 @@ fn parameterized(noise: usize) {
         docs.insert(uri.into(), body.into());
     }
     for i in 0..noise {
-        docs.insert(format!("{ROOT}F{i:05}.java"), "// filler".into());
+        docs.insert(format!("{ROOT}witness/Noise{i}.java"),format!("package isolated; class Noise{i} {{}}").into());
     }
+    let tail:String=(0..151).map(|i|format!("class Needle{i:03} {{}}\n")).collect();
+    docs.insert(format!("{ROOT}ZTail.java"),tail.into());
+    assert_eq!(docs.len(),10004);
     let inputs = docs.keys().map(String::as_str).collect::<Vec<_>>();
     for chunk in inputs.chunks(32) {
         rt.apply(
@@ -695,7 +648,7 @@ fn parameterized(noise: usize) {
         ("implementation", API, Z),
         ("references", API, USAGE),
     ] {
-        let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param","revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},"position":{"line":0,"character":host.docs[src].find("pick").unwrap()},"includeDeclaration":false,"limit":1})).unwrap();
+        let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param","revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},"position":{"line":0,"character":host.docs[src].find("run").unwrap()},"includeDeclaration":false,"limit":1})).unwrap();
         for _ in 0..2 {
             host.calls.store(0, Relaxed);
             let start = std::time::Instant::now();
@@ -712,10 +665,18 @@ fn parameterized(noise: usize) {
             assert_eq!(page.items[0].uri, dst);
             assert_eq!(
                 page.items[0].range.start.character as usize,
-                host.docs[dst].find("pick").unwrap()
+                host.docs[dst].find("run").unwrap()
             );
         }
     }
-    assert_eq!(java.parses(), before);
+    let v=Hosted::new(&h,"S",&||1,Some(&p));
+    for _ in 0..2 {
+        host.calls.store(0,Relaxed);
+        let start=std::time::Instant::now();
+        let page=v.relations(&v.query("r",Document{uri:API.into(),version:1},None,20),&c);
+        println!("PARAM hosted us={} calls={} hits={} visits={}",start.elapsed().as_micros(),host.calls.load(Relaxed),page.items.len(),host.visits.load(Relaxed));
+        assert!(page.items.iter().any(|x|x.target.document.uri==Z && x.target.selection.start.character==41));
+    }
+    assert_eq!(java.parses(),before);
     assert_eq!(host.visits.load(Relaxed), 0);
 }
