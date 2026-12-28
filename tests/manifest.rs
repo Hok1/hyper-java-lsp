@@ -1612,3 +1612,97 @@ fn verified_sqlite_method_targets_are_reauthorized_and_released() {
     assert!(old.read_with_facts("S", java.analysis(), IMPL, &c).is_err());
     assert_eq!(budget.in_use(), 0);
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_content() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Inventory(String, AtomicUsize);
+    const ORIGINAL: &str = "class Z implements Api {public void run(){} }";
+    const CHANGED: &str = "class Z implements Api {public void ran(){} }";
+    impl WorkspaceFiles for Inventory {
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for i in 0..48 {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                f(&format!("file:///fixture/A{i:03}.java"))?;
+            }
+            f(API)?;
+            f(IMPL)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            match u {
+                API => Ok("interface Api {void run();}".into()),
+                IMPL => match self.1.load(Relaxed) {
+                    0 => Ok(ORIGINAL.into()),
+                    1 => Ok(CHANGED.into()),
+                    _ => Err(Error::Denied),
+                },
+                u if u.starts_with("file:///fixture/A0") => Ok(self.0.as_str().into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let files = Arc::new(Inventory(
+        format!(
+            "class F {{ {} }}",
+            (0..48)
+                .map(|i| format!("int method{i}(){{return {i};}}"))
+                .collect::<String>()
+        ),
+        0.into(),
+    ));
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(16_000_000));
+    let open = || {
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 1_500_000).unwrap()
+    };
+    let c = Cancellation::default();
+    {
+        let rt = open();
+        let java = JavaFacts::install(&rt, 65536).unwrap();
+        let s = rt.session("S").unwrap();
+        let h = s.handle_with_files(files.clone());
+        h.file_facts("S", java.analysis(), IMPL, &c).unwrap();
+        assert_eq!(rt.cache_stats().unwrap().writes, 1);
+    }
+    assert_eq!(budget.in_use(), 0);
+    let rt = open();
+    let java = JavaFacts::install(&rt, 65536).unwrap();
+    let s = rt.session("S").unwrap();
+    let query = || {
+        let p = java.provider_with_files(s.clone(), files.clone());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        collect(&p, &h, &request(&h, "implementation", 0, 20), &c)
+    };
+    let page = query();
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].uri, IMPL);
+    let stats = rt.cache_stats().unwrap();
+    let parses = java.parses();
+    println!(
+        "TAIL parses={parses} hits={} misses={} writes={} live={}",
+        stats.hits,
+        stats.misses,
+        stats.writes,
+        budget.in_use()
+    );
+    assert_eq!(ORIGINAL.len(), CHANGED.len());
+    files.1.store(1, Relaxed);
+    let changed = query();
+    assert!(changed.items.is_empty(), "{changed:?}");
+    files.1.store(2, Relaxed);
+    let denied = query();
+    assert!(
+        denied.items.is_empty() && !denied.complete && denied.status != Status::Ok,
+        "{denied:?}"
+    );
+    rt.try_revoke().unwrap();
+    assert_eq!(budget.in_use(), 0);
+    assert_eq!(
+        parses, 49,
+        "only the 48 new files and Api.java need parsing"
+    );
+    assert_eq!(stats.hits, 1, "Z.java was persisted before reopening");
+}
