@@ -10,6 +10,32 @@ fn site_at(unit: &Unit, line: u32, col: usize) -> Option<(usize, &Site)> {
         .find(|(_, x)| line == x.line && (x.col as usize..x.end as usize).contains(&col))
 }
 
+// Mapper type attributes point to a declaration, not a zero-argument call.
+// Use only facts from the visible target unit, including its actual modifiers.
+fn mapper_type_detail(unit: &Unit, index: usize, site: &Site) -> String {
+    let access = if unit.top_level.contains(&(index, true)) {
+        "public "
+    } else {
+        ""
+    };
+    let mut text = format!("{access}{} {}", site.kind, site.name);
+    if let Some(parent) = unit.base.get(site.owner.as_ref())
+        && let Some((base, args)) = crate::java::applied(parent)
+    {
+        text.push_str(" extends ");
+        text.push_str(if args.is_empty() {
+            base.rsplit('.').next().unwrap_or(base)
+        } else {
+            parent
+        });
+    }
+    if site.owner.contains('.') {
+        text.push('\n');
+        text.push_str(&site.owner);
+    }
+    text
+}
+
 fn page_position(r: &Value, generation: u64) -> Option<(String, usize)> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -583,7 +609,9 @@ impl Provider {
             inferred |= competing.is_some();
             // A mapper return supplies candidates, never proof of the configured alias.
             let mut alias_targets = None;
-            if r["operation"] == "definition"
+            let from_xml = r["document"]["uri"].as_str().unwrap().ends_with(".xml");
+            let mapper_type_hover = from_xml && r["operation"] == "hover" && hit.kind == "class";
+            if (r["operation"] == "definition" || mapper_type_hover)
                 && let Some(aliases) = &source.xml_aliases
                 && let Some(queries) = aliases.queries_for(index)
             {
@@ -682,6 +710,11 @@ impl Provider {
                         }
                     }
                 }
+            }
+            // A short alias without a mapped return must not accidentally match
+            // a default-package class solely by spelling.
+            if mapper_type_hover && !hit.owner.contains('.') && alias_targets.is_none() {
+                return stop("partial");
             }
             let chain = source.chains.get(&index);
             let builder = hit.call
@@ -805,7 +838,6 @@ impl Provider {
                 .get(&index)
                 .filter(|_| r["operation"] == "definition");
             let mut beans = Vec::new();
-            let from_xml = r["document"]["uri"].as_str().unwrap().ends_with(".xml");
             let nested_select = from_xml && hit.kind == "statement" && hit.call;
             let xml_link = matches!(hit.kind, "sql" | "resultMap") || nested_select;
             let to_xml = xml_link
@@ -1096,7 +1128,13 @@ impl Provider {
                         inferred |= conditional || x.args.iter().chain(&hit.args).any(|a| a == "?");
                         if r["operation"] == "hover" {
                             emit(&|| {
-                                let text = format!("{}.{}({})", x.owner, x.name, x.args.join(", "));
+                                let text = if mapper_type_hover {
+                                    mapper_type_detail(f, site_index, x)
+                                } else if from_xml && x.kind != "method" {
+                                    format!("{} {}.{}", x.kind, x.owner, x.name)
+                                } else {
+                                    format!("{}.{}({})", x.owner, x.name, x.args.join(", "))
+                                };
                                 let range = json!({"start":{"line":hit.line,"character":hit.col},"end":{"line":hit.line,"character":hit.end}});
                                 if hosted {
                                     json!({"uri":r["document"]["uri"],"name":x.name,"kind":x.kind,"detail":text,"confidence":"exact","providerId":"java","range":range})
