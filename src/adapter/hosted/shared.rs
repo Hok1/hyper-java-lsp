@@ -530,6 +530,20 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
             assert_eq!(row.base, unit.base);
         }
     }
+    assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
+    assert!(method_row(&[0xff], &scan, Definition).is_err());
+    let escaped = std::str::from_utf8(&bytes)
+        .unwrap()
+        .replace("Child", r"\u0043hild");
+    scan.name = "Child".into();
+    assert_eq!(
+        method_row(escaped.as_bytes(), &scan, Definition)
+            .unwrap()
+            .sites[0]
+            .name,
+        "Child"
+    );
+    scan.name = "otherMethod".into();
     scan.owner = "pkg.Child".into();
     assert_eq!(
         method_row(&bytes, &scan, References).unwrap().sites.len(),
