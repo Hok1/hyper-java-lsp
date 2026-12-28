@@ -406,3 +406,96 @@ fn inline_two_sessions() {
     assert!(h.read("S", API).is_err());
     println!("INLINE S=2 B=1 S_rebind=2 peer_kept=2 close=stale revoke=denied visits=0");
 }
+#[test]
+fn independent_producer_fences() {
+    use hyper_lsp_core::shared::CandidateQuery;
+    const NEW_XML: &str = "file:///fixture/new.xml";
+    const NEW_JAVA: &str = "file:///fixture/Fresh.java";
+    let dir = std::env::current_dir().unwrap().join("target/fences");
+    std::fs::create_dir(&dir).unwrap();
+    let rt =
+        Runtime::open_managed("W", ROOT, Arc::new(Budget::new(64_000_000)), &dir, 3 << 30).unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    let c = Cancellation::default();
+    let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::new();
+    docs.insert(API.into(), "interface Api {void run();}".into());
+    docs.insert(
+        XL.into(),
+        r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
+    );
+    rt.apply(
+        &docs
+            .iter()
+            .map(|(u, t)| Change::Saved {
+                uri: u.clone(),
+                text: Arc::from(t.as_ref()),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let j = java.analysis();
+    let x = java.mapper_analysis();
+    drop(
+        s.facts_batch(&[s.view(j, API).unwrap(), s.view(x, XL).unwrap()], &c)
+            .unwrap(),
+    );
+    rt.release_saved(&s, s.revision(), &[API, XL], &c).unwrap();
+    docs.insert(NEW_XML.into(), "<other/>".into());
+    docs.insert(NEW_JAVA.into(), "class Fresh {}".into());
+    let host = Arc::new(Event {
+        docs,
+        epoch: 1.into(),
+        calls: 0.into(),
+        visits: 0.into(),
+    });
+    let mut p = java.provider_with_files(s.clone(), host.clone());
+    let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+    assert!(p.calibrate("S", &c).unwrap());
+    let bind = |spec| {
+        h.prepare_candidates("S", spec, &c)
+            .unwrap()
+            .expect("Attached must forward the bound scope")
+    };
+    let verify = |proof: &hyper_lsp_core::shared::CandidateScope,
+                  analysis: &hyper_lsp_core::shared::Analysis| {
+        h.visit_candidates(
+            proof,
+            CandidateQuery {
+                session: "S",
+                revision: h.revision(),
+                analysis,
+                proven_keys: None,
+            },
+            &c,
+            &mut |_| panic!("no key, no emission"),
+        )
+    };
+    let js = bind(j);
+    let xml = bind(x);
+    h.file_facts("S", x, NEW_XML, &c).unwrap();
+    assert_eq!(verify(&js, j), Ok(false));
+    assert_eq!(verify(&xml, x), Err(Error::Stale));
+    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"test","revision":h.revision(),"operation":"definition","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
+    let old = collect(&p, &h, &q, &c);
+    assert_eq!(
+        old.status,
+        Status::Stale,
+        "cannot reuse obsolete mapper proof"
+    );
+    assert!(!old.complete && old.items.is_empty());
+    let xml = bind(x);
+    h.file_facts("S", j, NEW_JAVA, &c).unwrap();
+    assert_eq!(verify(&xml, x), Ok(false));
+    assert_eq!(verify(&js, j), Err(Error::Stale));
+    assert!(p.calibrate("S", &c).unwrap());
+    let current = collect(&p, &h, &q, &c);
+    assert_eq!(current.items.len(), 1, "{current:?}");
+    assert_eq!(current.items[0].uri, XL);
+    let js = bind(j);
+    host.epoch.store(0, Relaxed);
+    assert_eq!(verify(&js, j), Err(Error::Stale));
+    assert_eq!(verify(&xml, x), Err(Error::Stale));
+    rt.try_revoke().unwrap();
+    assert!(h.read("S", API).is_err());
+}
