@@ -27,6 +27,9 @@ struct Host {
     work: Mutex<Work>,
 }
 impl WorkspaceFiles for Host {
+    fn current(&self) -> bool {
+        !self.lost.load(Relaxed)
+    }
     fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         self.work.lock().unwrap().visits += 1;
         if self.lost.load(Relaxed) {
@@ -41,13 +44,12 @@ impl WorkspaceFiles for Host {
         };
         emit(API)?;
         for i in 0..self.noise {
-            emit(&format!("{ROOT}F{i}.java"))?;
+            emit(&format!("{ROOT}F{i:05}.java"))?;
         }
-        emit(TAIL)?;
         if self.expanded {
             emit(EXTRA)?;
         }
-        Ok(())
+        emit(TAIL)
     }
     fn read(&self, u: &str) -> Result<Arc<str>> {
         let mut work = self.work.lock().unwrap();
@@ -141,8 +143,16 @@ fn tail_pages_survive_scale_and_a_lost_inventory_cannot_replay_a_page() {
                     }
                 }
             }
+            let old = collect(&p, &h, &late, &c);
+            assert_eq!(old.items[0].uri, TAIL);
+            let delivery = Delivery::begin(&h, &late, &c);
             *files.work.lock().unwrap() = Work::default();
             files.lost.store(true, Relaxed);
+            let rejected = delivery.finish(old);
+            assert_eq!(rejected.status, Status::Stale);
+            assert!(
+                !rejected.complete && rejected.items.is_empty() && rejected.next_cursor.is_none()
+            );
             let refused = collect(&p, &h, &late, &c);
             assert_ne!(refused.status, Status::Ok, "{refused:?}");
             assert!(
@@ -150,10 +160,17 @@ fn tail_pages_survive_scale_and_a_lost_inventory_cannot_replay_a_page() {
                 "{refused:?}"
             );
             assert_eq!(files.work.lock().unwrap().bytes, 0);
+            assert_eq!(files.work.lock().unwrap().reads, 0);
             rt.try_revoke().unwrap();
+            files.lost.store(false, Relaxed); // the revoked Runtime must reject even a live host
             let denied = collect(&p, &h, &initial, &c);
             assert_ne!(denied.status, Status::Ok);
             assert!(denied.items.is_empty() && denied.next_cursor.is_none());
+            assert_eq!(files.work.lock().unwrap().reads, 0);
+            println!(
+                "LOST noise={noise} expanded={expanded} late={:?} retry={:?} revoked={:?} calls=0",
+                rejected.status, refused.status, denied.status
+            );
             assert_eq!(files.work.lock().unwrap().bytes, 0);
         }
     }
