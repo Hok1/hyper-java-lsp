@@ -74,6 +74,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
             }
         }
     }
+    let conflicts = shadowed.clone();
     let qualify_name = |t: &str| -> String {
         if let Some(i) = imports.get(t) {
             return i.to_string();
@@ -872,7 +873,7 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                                     }
                                     .to_owned()
                                 })
-                                .collect()
+                                .collect::<Box<[String]>>()
                         })
                         .unwrap_or_default();
                     if !anonymous
@@ -898,6 +899,25 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                             })
                     {
                         unit.inheritable.push(unit.sites.len());
+                    }
+                    // A type parameter on an unrelated declaration is not in
+                    // scope here. Keep source coordinates across site projection.
+                    let masked_arg = |short: &str| {
+                        args.iter()
+                            .any(|a: &String| a.rsplit('.').next() == Some(short))
+                    };
+                    if !args.is_empty()
+                        && (conflicts.iter().any(|t| masked_arg(t))
+                            || std::iter::successors(Some(n), |node| node.parent()).any(|node| {
+                                field(node, "type_parameters").is_some_and(|params| {
+                                    children(params).into_iter().any(|v| {
+                                        v.named_child(0).is_some_and(|t| masked_arg(text(t)))
+                                    })
+                                })
+                            }))
+                    {
+                        unit.masked_args
+                            .push((id.start_position().row as u32, col as u32));
                     }
                     unit.sites.push(Site {
                         kind: if ctor { "constructor" } else { "method" },
@@ -941,6 +961,8 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
             unit.sites[idx].args[pos] = "?".into();
         }
     }
+    unit.masked_types = shadowed.into_iter().map(str::to_owned).collect();
+    unit.masked_types.sort_unstable();
     if !unit.qualified_generic_sites.is_empty() {
         unit.wildcard_scopes = wildcard_scopes.into_iter().map(str::to_owned).collect();
     }

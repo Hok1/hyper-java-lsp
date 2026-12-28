@@ -153,7 +153,7 @@ impl JavaProvider {
         // The declaring file alone cannot prove applicability. Include the
         // actual argument owners and their transitive supertypes, including
         // unproven overlays returned by Core on each lookup.
-        if r.operation == Operation::Definition && !m.zero_arg {
+        if r.operation == Operation::Definition && m.widen {
             let pos = r.position.as_ref().ok_or(Error::Invalid)?;
             let (_, call) = super::super::site_at(&unit, pos.line, pos.character as usize)
                 .ok_or(Error::Invalid)?;
@@ -168,7 +168,7 @@ impl JavaProvider {
                 if !select(&[format!("O/{name}"), "*".into()], &mut selected)? {
                     return Ok(None);
                 }
-                for uri in selected {
+                for uri in selected.into_iter().filter(|u| u.ends_with(".java")) {
                     if !scanned.insert(uri.clone()) {
                         continue;
                     }

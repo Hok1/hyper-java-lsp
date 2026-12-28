@@ -66,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:direct2:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct3:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -488,7 +488,7 @@ impl Shared {
             }
             let data = Self::section(hit.as_slice(), Section::Unit)?;
             return match method {
-                Some(m) if m.zero_arg || r.operation != hyper_lsp_core::Operation::Definition => {
+                Some(m) if !m.widen || r.operation != hyper_lsp_core::Operation::Definition => {
                     method_row(data, m, r.operation)
                 }
                 _ => serde_json::from_slice(data).map_err(|_| Error::Invalid),
@@ -544,7 +544,12 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
+        // An unprepared widening scan needs the entire type graph. Once
+        // its rows exceed one working allowance, probe without admission.
+        if (method.row_bytes <= self.store_limit
+            && (!method.widen || method.row_bytes <= self.working_bytes as u64))
+            || require_java_parser_budget(self.working_bytes).is_err()
+        {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
             // Use full encoded row bytes as a scheduling hint, not a memory cap:
             // one-shot reads still authorize, hash and validate every row.
@@ -674,7 +679,8 @@ fn method_row(
         base: std::collections::BTreeMap<String, String>,
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
-    if text.contains('\\')
+    if scan.widen
+        || text.contains('\\')
         || text.contains(&scan.name)
         || (op == Operation::References && text.contains(scan.owner.as_ref()))
     {
@@ -714,6 +720,7 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
         name: "otherMethod".into(),
         owner: "pkg.Other".into(),
         zero_arg: true,
+        widen: false,
         row_bytes: 0,
     };
     for op in [Definition, Implementation, References] {

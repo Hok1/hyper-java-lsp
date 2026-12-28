@@ -301,7 +301,7 @@ impl JavaProvider {
                             &m.name,
                             &m.owner,
                             r.operation,
-                            !m.zero_arg && r.operation == Operation::Definition,
+                            m.widen && r.operation == Operation::Definition,
                         ) {
                             files.insert(uri.to_owned(), target);
                         }
@@ -340,7 +340,10 @@ impl JavaProvider {
                     && r.document.as_ref().is_none_or(|d| d.uri != *uri)
                     && let Some(shared) = &self.shared
                 {
-                    let unit = if let Some(m) = method.as_mut().filter(|m| m.zero_arg) {
+                    let unit = if let Some(m) = method
+                        .as_mut()
+                        .filter(|m| m.zero_arg || (m.widen && r.operation == Operation::Definition))
+                    {
                         shared.method_unit(h, r, uri, c, m, &mut parser)?
                     } else {
                         java_unit(shared, uri)?
@@ -450,6 +453,7 @@ struct MethodScan {
     name: String,
     owner: Arc<str>,
     zero_arg: bool,
+    widen: bool,
     row_bytes: u64,
 }
 impl MethodScan {
@@ -460,7 +464,11 @@ impl MethodScan {
         // java::from_tree only synthesizes accessors from lombok.* imports
         // or qualified annotations. Keep any Lombok spelling conservatively,
         // without treating Javadoc tags and @Override as code generators.
-        if text.contains(&self.name) || text.contains("lombok") || text.contains(r"\u") {
+        if self.widen
+            || text.contains(&self.name)
+            || text.contains("lombok")
+            || text.contains(r"\u")
+        {
             return true;
         }
         match op {
@@ -485,6 +493,7 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
         name: hit.name.clone(),
         owner: hit.owner.clone(),
         zero_arg: hit.args.is_empty(),
+        widen: super::can_widen(hit, source),
         row_bytes: 0,
     })
 }
@@ -521,6 +530,10 @@ fn project_method(
             }
             target.sites.push(site);
         }
+    }
+    if widening {
+        target.masked_types = unit.masked_types;
+        target.masked_args = unit.masked_args;
     }
     if widening || op == Operation::Implementation {
         target.parents = unit.parents;
@@ -913,6 +926,7 @@ mod projection_tests {
             name: "getTime".into(),
             owner: "p.Clock".into(),
             zero_arg: true,
+            widen: false,
             row_bytes: 0,
         };
         let unrelated = "/** @return duration */ @Deprecated class D { @Override public String toString(){return \"d\";} }";
