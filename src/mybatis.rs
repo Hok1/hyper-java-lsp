@@ -1,16 +1,43 @@
 use super::{Site, Unit};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Aliases {
     pub namespace: String,
-    sites: HashMap<usize, String>,
-    queries: HashMap<String, HashSet<String>>,
+    sites: BTreeMap<usize, String>,
+    queries: BTreeMap<String, BTreeSet<String>>,
 }
 impl Aliases {
-    pub fn queries_for(&self, index: usize) -> Option<&HashSet<String>> {
+    pub fn queries_for(&self, index: usize) -> Option<&BTreeSet<String>> {
         self.queries.get(self.sites.get(&index)?)
+    }
+}
+
+// File-local facts only. Module visibility and alias resolution depend
+// on other files and are deliberately recomputed per authorized query.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct MapperFacts {
+    sites: Vec<Site>,
+    selects: Vec<(usize, bool)>,
+    aliases: Option<Box<Aliases>>,
+}
+impl MapperFacts {
+    pub(crate) fn extract(text: &str) -> Self {
+        let unit = mapper(text);
+        Self {
+            sites: unit.sites,
+            selects: unit.xml_selects,
+            aliases: unit.xml_aliases,
+        }
+    }
+    pub(crate) fn into_unit(self) -> Unit {
+        Unit {
+            sites: self.sites,
+            xml_selects: self.selects,
+            xml_aliases: self.aliases,
+            ..Default::default()
+        }
     }
 }
 
