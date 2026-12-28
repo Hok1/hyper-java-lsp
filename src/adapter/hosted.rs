@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tree_sitter::Parser;
 
+#[cfg(all(windows, feature = "persistent"))]
+mod selection;
 mod shared;
 pub use shared::JavaFacts;
 
@@ -23,6 +25,8 @@ fn status(e: Error) -> Status {
     }
 }
 pub struct JavaProvider {
+    #[cfg(all(windows, feature = "persistent"))]
+    covered: Option<selection::Prepared>,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -33,6 +37,8 @@ impl JavaProvider {
         Self {
             workspace: workspace.into(),
             shared: None,
+            #[cfg(all(windows, feature = "persistent"))]
+            covered: None,
             host,
             handles: Mutex::default(),
         }
@@ -145,8 +151,16 @@ impl JavaProvider {
         let mut inputs = BTreeMap::new();
         #[cfg(test)]
         let input_timer = crate::route_probe::start("inputs");
+        #[cfg(all(windows, feature = "persistent"))]
+        let selected = self.query_keys(h, r, c)?;
+        #[cfg(not(all(windows, feature = "persistent")))]
+        let selected: Option<Vec<String>> = None;
+        #[cfg(all(windows, feature = "persistent"))]
+        let used_proof = selected.is_some();
         let (uris, manifest) = if local {
             (Vec::new(), h.has_manifest())
+        } else if let Some(paths) = selected {
+            (paths, true)
         } else {
             inventory(h, &r.session_id, r.revision, c)?
         };
@@ -411,6 +425,10 @@ impl JavaProvider {
         }
         if runtime.edits.lock().map_err(|_| Error::Unavailable)?.epoch != epoch {
             return Err(Error::Stale);
+        }
+        #[cfg(all(windows, feature = "persistent"))]
+        if used_proof {
+            self.check_navigation(h, r, c)?;
         }
         Ok(value)
     }
@@ -702,6 +720,28 @@ impl Attached {
     }
 }
 impl HostServices for Attached {
+    #[cfg(all(windows, feature = "persistent"))]
+    fn prepare_candidates(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        c: &Cancellation,
+    ) -> Result<Option<hyper_lsp_core::shared::CandidateScope>> {
+        self.active()?;
+        self.host.prepare_candidates(id, analysis, c)
+    }
+    #[cfg(all(windows, feature = "persistent"))]
+    fn visit_candidates(
+        &self,
+        scope: &hyper_lsp_core::shared::CandidateScope,
+        q: hyper_lsp_core::shared::CandidateQuery<'_>,
+        c: &Cancellation,
+        visit: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
+        self.active()?;
+        self.host.visit_candidates(scope, q, c, visit)
+    }
+
     fn has_manifest(&self) -> bool {
         self.host.has_manifest()
     }

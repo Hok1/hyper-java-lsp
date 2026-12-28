@@ -475,3 +475,6 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
         }
     }
 }
+
+#[path = "support/navigation.rs"]
+mod navigation;
