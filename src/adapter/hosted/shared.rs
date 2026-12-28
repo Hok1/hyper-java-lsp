@@ -378,30 +378,16 @@ impl Shared {
         let _work = h.reserve(self.working_bytes)?;
         // A full database can still contain this URI. Probe without publishing
         // or admitting a hot slot, and keep the source lease through parsing.
-        let cached;
-        let legacy;
-        let snap = match h.read_cached_facts(&r.session_id, &self.analysis, uri, c) {
-            Ok(pair) => {
-                cached = pair;
-                if cached.snapshot.revision != r.revision {
-                    return Err(Error::Stale);
-                }
-                if let Some(hit) = &cached.facts {
-                    let unit = Self::section(hit.as_slice(), Section::Unit)?;
-                    return serde_json::from_slice(unit).map_err(|_| Error::Invalid);
-                }
-                &cached.snapshot
-            }
-            Err(Error::Unavailable) => {
-                let source = h.read(&r.session_id, uri)?;
-                let lease = h.reserve(source.text.len())?;
-                legacy = (source, lease);
-                &legacy.0
-            }
-            Err(e) => return Err(e),
-        };
+        // Unavailable can indicate an I/O failure. Only a successful probe
+        // without facts authorizes the fallback, never a second source read.
+        let cached = h.read_cached_facts(&r.session_id, &self.analysis, uri, c)?;
+        let snap = &cached.snapshot;
         if snap.revision != r.revision {
             return Err(Error::Stale);
+        }
+        if let Some(hit) = &cached.facts {
+            let unit = Self::section(hit.as_slice(), Section::Unit)?;
+            return serde_json::from_slice(unit).map_err(|_| Error::Invalid);
         }
         self.parses.fetch_add(1, Ordering::Relaxed);
         let tree = parser
