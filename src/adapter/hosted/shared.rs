@@ -462,12 +462,36 @@ impl JavaFacts {
     }
 }
 
+// In v11 every method name (including generated accessors) and shadow
+// owner is serialized verbatim. An escape anywhere invalidates that proof.
+// Positive/uncertain rows always follow the complete decoder. Negative rows
+// still need syntax gaps and the edges of intermediate implementations.
 fn method_row(
     bytes: &[u8],
-    _scan: &super::MethodScan,
-    _op: hyper_lsp_core::Operation,
+    scan: &super::MethodScan,
+    op: hyper_lsp_core::Operation,
 ) -> Result<Unit> {
-    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
+    use hyper_lsp_core::Operation;
+    #[derive(serde::Deserialize)]
+    struct Edges {
+        syntax_gap: bool,
+        parents: std::collections::BTreeMap<String, Vec<String>>,
+        base: std::collections::BTreeMap<String, String>,
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+    if text.contains('\\')
+        || text.contains(&scan.name)
+        || (op == Operation::References && text.contains(scan.owner.as_ref()))
+    {
+        return serde_json::from_str(text).map_err(|_| Error::Invalid);
+    }
+    let row: Edges = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
+    Ok(Unit {
+        syntax_gap: row.syntax_gap,
+        parents: row.parents,
+        base: row.base,
+        ..Unit::default()
+    })
 }
 
 #[test]
