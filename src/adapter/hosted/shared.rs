@@ -411,6 +411,63 @@ impl Shared {
             ..Unit::default()
         })
     }
+    // A first access to an unprojected file must not publish facts and
+    // invalidate the very proof driving this request. The same authorized
+    // snapshot is also the source for an overlay or a persistent miss.
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(super) fn selected_unit(
+        &self,
+        h: &Handle,
+        r: &hyper_lsp_core::Request,
+        uri: &str,
+        c: &Cancellation,
+        method: Option<&super::MethodScan>,
+    ) -> Result<Unit> {
+        let xml = super::selection::mapper_uri(uri);
+        let id = if xml {
+            &self.mapper_analysis
+        } else {
+            &self.analysis
+        };
+        let pair = h.read_cached_facts(&r.session_id, id, uri, c)?;
+        let snap = &pair.snapshot;
+        if snap.revision != r.revision
+            || r.document
+                .as_ref()
+                .is_some_and(|d| d.uri == uri && d.version != snap.version)
+        {
+            return Err(Error::Stale);
+        }
+        if let Some(hit) = pair.facts {
+            if xml {
+                let row: crate::mybatis::MapperFacts =
+                    serde_json::from_slice(hit.as_slice()).map_err(|_| Error::Invalid)?;
+                return Ok(row.into_unit());
+            }
+            let data = Self::section(hit.as_slice(), Section::Unit)?;
+            return match method {
+                Some(m) => method_row(data, m, r.operation),
+                None => serde_json::from_slice(data).map_err(|_| Error::Invalid),
+            };
+        }
+        let _work = h.reserve(self.working_bytes)?;
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if xml {
+            self.mapper_calls.fetch_add(1, Ordering::Relaxed);
+            return Ok(crate::mybatis::mapper(&snap.text));
+        }
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|_| Error::Invalid)?;
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        let tree = parser
+            .parse(snap.text.as_bytes(), None)
+            .ok_or(Error::Unavailable)?;
+        Ok(crate::java::from_tree(&tree, &snap.text))
+    }
     pub(super) fn scan_unit(
         &self,
         h: &Handle,

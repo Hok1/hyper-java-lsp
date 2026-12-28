@@ -96,5 +96,15 @@
     "basis": "Internal resource estimate under the shared host budget",
     "effect": "Account for transient tree overhead and URI bytes. On denial fail preparation and publish no plan",
     "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
+  },
+  {
+    "rule": "navigation.scope.readonly",
+    "scope": "Verified direct methods on Windows persistent hosts",
+    "path": "src/adapter/hosted.rs",
+    "statement": "if used_proof && (uri.ends_with(\".java\") || selection::mapper_uri(uri)) {",
+    "unit": "source role",
+    "basis": "Core candidate generations invalidate on writes",
+    "effect": "Read cached Java and mapper rows or parse the same authorized snapshot without publishing",
+    "boundary": "tests/support/navigation.rs independent_producer_fences covers a file missing from durable facts"
   }
 ]

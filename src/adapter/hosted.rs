@@ -309,6 +309,13 @@ impl JavaProvider {
                 if !supported(uri) {
                     continue;
                 }
+                #[cfg(all(windows, feature = "persistent"))]
+                if used_proof && (uri.ends_with(".java") || selection::mapper_uri(uri)) {
+                    let shared = self.shared.as_ref().ok_or(Error::Stale)?;
+                    let unit = shared.selected_unit(h, r, uri, c, method.as_ref())?;
+                    accept(&mut files, uri, unit, &mut method)?;
+                    continue;
+                }
                 if manifest
                     && !route_only
                     && uri.ends_with(".xml")

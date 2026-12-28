@@ -1,14 +1,13 @@
 use hyper_java_lsp::JavaFacts;
-use hyper_lsp_core::{
-    shared::{Runtime, WorkspaceFiles},
-    *,
-};
+use hyper_lsp_core::{shared::WorkspaceFiles, *};
 use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
+const CALL: &str = "class Usage { void go(Api api) { api.run(); } }";
+const USAGE: &str = "file:///fixture/Usage.java";
 const ROOT: &str = "file:///fixture/";
 const API: &str = "file:///fixture/Api.java";
 const Z: &str = "file:///fixture/Z.java";
@@ -50,6 +49,7 @@ impl WorkspaceFiles for Event {
             r#"package q; import static p.A.act; import static p.B.act; class Usage { void go(){act();} }"# => {
                 "ed1e56bc5940c0780ccaa73340b50da3845720ee8d4d0aa2ef3bd1e60dd06516"
             }
+            CALL => "2de4aa6d331df4bfbcd430608eb5f1ba25df14cb7d34511645eb87897018d199",
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -90,6 +90,7 @@ fn calibrated_replacement() {
     let c = Cancellation::default();
     let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::new();
     docs.insert(API.into(), "interface Api {void run();}".into());
+    docs.insert(USAGE.into(), CALL.into());
     docs.insert(MID.into(), "abstract class Mid implements Api {}".into());
     docs.insert(Z.into(), BODY.into());
     docs.insert(
@@ -225,6 +226,24 @@ fn calibrated_replacement() {
         assert_eq!(calibration, 0);
         host.visits.store(0, Relaxed);
         let mut q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":1})).unwrap();
+        if step == 0 {
+            let mut refs = q.clone();
+            refs.operation = Operation::References;
+            refs.include_declaration = Some(false);
+            let page = collect(&p, &h, &refs, &c);
+            assert_eq!(page.status, Status::Ok, "{page:?}");
+            assert!(page.complete && page.next_cursor.is_none());
+            assert_eq!(
+                page.items.len(),
+                1,
+                "missing owner key must not yield a complete empty page"
+            );
+            assert_eq!(page.items[0].uri, USAGE);
+            assert_eq!(
+                page.items[0].range.start.character,
+                CALL.find("run").unwrap() as u32
+            );
+        }
         let mut items = Vec::new();
         let before = java.parses();
         loop {
@@ -466,7 +485,10 @@ fn independent_producer_fences() {
     );
     rt.release_saved(&s, s.revision(), &[API, XL], &c).unwrap();
     docs.insert(NEW_XML.into(), "<other/>".into());
-    docs.insert(NEW_JAVA.into(), "class Fresh {}".into());
+    docs.insert(
+        NEW_JAVA.into(),
+        "class Fresh implements Api { public void run(){} }".into(),
+    );
     let host = Arc::new(Event {
         docs,
         epoch: 1.into(),
@@ -495,12 +517,25 @@ fn independent_producer_fences() {
             &mut |_| panic!("no key, no emission"),
         )
     };
+    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"test","revision":h.revision(),"operation":"definition","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
+    let mut implementation = q.clone();
+    implementation.operation = Operation::Implementation;
+    let previous = rt.cache_stats().unwrap().writes;
+    let first = collect(&p, &h, &implementation, &c);
+    assert_eq!(
+        first.status,
+        Status::Ok,
+        "unprojected input must not invalidate its own proof: {first:?}"
+    );
+    assert!(first.complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, NEW_JAVA);
+    assert_eq!(rt.cache_stats().unwrap().writes, previous);
     let js = bind(j);
     let xml = bind(x);
     h.file_facts("S", x, NEW_XML, &c).unwrap();
     assert_eq!(verify(&js, j), Ok(false));
     assert_eq!(verify(&xml, x), Err(Error::Stale));
-    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"test","revision":h.revision(),"operation":"definition","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
     let old = collect(&p, &h, &q, &c);
     assert_eq!(
         old.status,

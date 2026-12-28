@@ -13,7 +13,7 @@ struct MapperFilter {
     proof: CandidateScope,
     keep: BTreeMap<String, Lease>,
 }
-fn mapper_uri(uri: &str) -> bool {
+pub(super) fn mapper_uri(uri: &str) -> bool {
     uri.ends_with(".xml") && !uri.ends_with("/pom.xml")
 }
 
@@ -103,7 +103,7 @@ impl JavaProvider {
         {
             return Ok(None);
         }
-        let unit = shared.unit(h, &r.session_id, &doc.uri, c)?;
+        let unit = shared.selected_unit(h, r, &doc.uri, c, None)?;
         let Some(m) = method_filter(r, &unit).filter(|x| x.zero_arg) else {
             return Ok(None);
         };
@@ -179,7 +179,7 @@ impl JavaProvider {
                     if !expanded.insert(uri.clone()) {
                         continue;
                     }
-                    let row = shared.scan_unit(h, &r.session_id, &uri, c)?;
+                    let row = shared.selected_unit(h, r, &uri, c, None)?;
                     paths.insert(uri);
                     for (child, parents) in &row.parents {
                         for parent in parents {
