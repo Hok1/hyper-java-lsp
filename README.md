@@ -122,3 +122,17 @@ Windows 定向验证可运行 `cargo test --locked --offline -j1 --all-features 
 当接收者的源码接口只有一个直接父接口，或类没有显式父类且只实现一个接口时，编辑器沿这条链解析公开的实例方法，包括 default 方法。泛型参数按声明逐层绑定，子类型同签名覆盖优先。多个父接口、外部源码缺失或不确定的约束继续返回 Partial，不根据短名称选取父类型。
 
 [Q106 J1/J2 验收矩阵](docs/j1-j2-matrix.md) 区分真实工程历史实测、公开夹具与待复验项。编辑器参数诊断支持唯一可见的直接泛型成员中由类或接口类型变量直接声明的参数。仅当实际类型和替换后的目标类型均为可证明不兼容的常见最终引用类型时才提示。重载、继承、受限类型参数或证据不足时保留 Partial。
+
+### 持久候选与直接方法导航
+
+Windows 启用 `persistent` 时，宿主在授权的保存批次中为 Java 和非 POM XML 分别调用对应分析器。Core 将候选键与原 v11 / Mapper v1 事实在同一事务写入。配置标识增加 direct1，旧配置按需重建，无需清库。
+
+```rust,ignore
+let mut provider = facts.provider_with_files(session.clone(), files);
+let accelerated = provider.prepare_navigation(session_id, &cancel)?;
+let handle = provider.attach(workspace, serde_json::Value::Null, working_bytes)?;
+```
+
+在宿主完成授权清单、每文件内容摘要与监听代次校准之后调用一次，再共享 Provider。返回 false 时仍走完整授权求解。返回错误不可标为就绪。缺少可信代次、旧宿主或未准备时不缩小范围。变更先更新受影响的保存事实，再重新绑定。遇到 Stale 丢弃旧结果并重新校准。撤权、取消和监听失联不得沿用旧凭据。
+
+直接零参数方法的定义、实现、引用可使用候选。两类凭据分别核验，未证明的文件和草稿始终保留，所有命中仍需按现有解析器确认。其余请求继续完整求解。准备时两类范围分别遍历清单，热查询无需重建范围。运行 `cargo test --locked --features persistent --test persistent navigation::` 验证。

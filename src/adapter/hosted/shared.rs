@@ -48,6 +48,12 @@ pub struct JavaFacts {
     parses: Arc<AtomicUsize>,
     extractions: Arc<AtomicUsize>,
 }
+fn require_java_parser_budget(working_bytes: usize) -> Result<()> {
+    if working_bytes < 65536 {
+        return Err(Error::BudgetExceeded);
+    }
+    Ok(())
+}
 impl JavaFacts {
     pub fn install(rt: &Runtime, working_bytes: usize) -> Result<Self> {
         Self::install_configured(rt, working_bytes, "null")
@@ -60,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -70,9 +76,7 @@ impl JavaFacts {
             if !uri.ends_with(".java") {
                 return Err(Error::Invalid);
             }
-            if working_bytes < 65536 {
-                return Err(Error::BudgetExceeded);
-            }
+            require_java_parser_budget(working_bytes)?;
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -89,6 +93,10 @@ impl JavaFacts {
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
+            #[cfg(all(windows, feature = "persistent"))]
+            if out.wants_candidate_keys() {
+                out.candidate_keys(&inline_keys(&unit)?)?;
+            }
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -148,6 +156,14 @@ impl JavaFacts {
             let _work = out.scratch(working_bytes)?;
             xml_calls.fetch_add(1, Ordering::Relaxed);
             let row = crate::mybatis::MapperFacts::extract(text);
+            #[cfg(all(windows, feature = "persistent"))]
+            if out.wants_candidate_keys() {
+                if text.contains("<mapper") || text.contains(":mapper") {
+                    out.candidate_keys(&["*".into()])?;
+                } else {
+                    out.candidate_keys(&[])?;
+                }
+            }
             let size = Count(0, c).through(&row)?;
             out.reserve_output(size as usize)?;
             serde_json::to_writer(out, &row).map_err(|_| Error::Invalid)
@@ -232,6 +248,10 @@ enum Section {
     Declarations,
 }
 impl Shared {
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(super) fn mapper_spec(&self) -> &Analysis {
+        &self.mapper_analysis
+    }
     pub(super) fn spec(&self) -> &Analysis {
         &self.analysis
     }
@@ -394,6 +414,66 @@ impl Shared {
             })?,
             ..Unit::default()
         })
+    }
+    // A first access to an unprojected file must not publish facts and
+    // invalidate the very proof driving this request. The same authorized
+    // snapshot is also the source for an overlay or a persistent miss.
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(super) fn selected_unit(
+        &self,
+        h: &Handle,
+        r: &hyper_lsp_core::Request,
+        uri: &str,
+        c: &Cancellation,
+        method: Option<&super::MethodScan>,
+    ) -> Result<Unit> {
+        let xml = super::selection::mapper_uri(uri);
+        let id = if xml {
+            &self.mapper_analysis
+        } else {
+            &self.analysis
+        };
+        let pair = h.read_cached_facts(&r.session_id, id, uri, c)?;
+        let snap = &pair.snapshot;
+        if snap.revision != r.revision
+            || r.document
+                .as_ref()
+                .is_some_and(|d| d.uri == uri && d.version != snap.version)
+        {
+            return Err(Error::Stale);
+        }
+        if let Some(hit) = pair.facts {
+            if xml {
+                let row: crate::mybatis::MapperFacts =
+                    serde_json::from_slice(hit.as_slice()).map_err(|_| Error::Invalid)?;
+                return Ok(row.into_unit());
+            }
+            let data = Self::section(hit.as_slice(), Section::Unit)?;
+            return match method {
+                Some(m) => method_row(data, m, r.operation),
+                None => serde_json::from_slice(data).map_err(|_| Error::Invalid),
+            };
+        }
+        if !xml {
+            require_java_parser_budget(self.working_bytes)?;
+        }
+        let _work = h.reserve(self.working_bytes)?;
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if xml {
+            self.mapper_calls.fetch_add(1, Ordering::Relaxed);
+            return Ok(crate::mybatis::mapper(&snap.text));
+        }
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .map_err(|_| Error::Invalid)?;
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        let tree = parser
+            .parse(snap.text.as_bytes(), None)
+            .ok_or(Error::Unavailable)?;
+        Ok(crate::java::from_tree(&tree, &snap.text))
     }
     pub(super) fn scan_unit(
         &self,
@@ -630,4 +710,35 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
         1
     );
     assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
+}
+// Candidate key family for a direct zero-argument method. Other sources keep
+// the full solver. Authoritative text, member overloads and parents are
+// resolved by the existing Java Provider from the returned candidates.
+#[cfg(all(windows, feature = "persistent"))]
+fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
+    if unit.syntax_gap {
+        return Ok(vec!["*".into()]);
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for (i, site) in unit.sites.iter().enumerate() {
+        if matches!(site.kind, "class" | "interface" | "record" | "enum") {
+            keys.insert(format!("O/{}", site.owner));
+        }
+        if unit.competing_imports.contains_key(&i) {
+            keys.insert(format!("C/{}", site.name));
+        }
+        if site.kind == "method" {
+            if !site.call {
+                keys.insert(format!("D/{}", site.name));
+            }
+            keys.insert(format!("Q/{}/{}", site.name, site.owner));
+        }
+    }
+    for (_, key, _) in unit.accessors.keys() {
+        keys.insert(format!("D/{key}"));
+    }
+    for parent in unit.parents.values().flatten().chain(unit.base.values()) {
+        keys.insert(format!("P/{parent}"));
+    }
+    Ok(keys.into_iter().collect())
 }
