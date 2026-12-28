@@ -189,6 +189,7 @@ pub(super) struct Shared {
     session: Arc<Session>,
     analysis: Analysis,
 }
+pub(super) static TIMES:[AtomicUsize;8]=[const{AtomicUsize::new(0)};8];
 enum Section {
     Routes,
     Unit,
@@ -222,7 +223,7 @@ impl Shared {
     ) -> Result<T> {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
-        let facts = if h.has_manifest() {
+        let t=std::time::Instant::now();let k=usize::from(matches!(part,Section::Scan));let facts = if h.has_manifest() {
             // A bulk symbol scan must not evict the entire interactive working
             // set. Core's one-shot path still validates and consults SQLite.
             let result = if matches!(part, Section::Scan) {
@@ -267,11 +268,11 @@ impl Shared {
         };
         #[cfg(test)]
         drop(fetch);
-        let bytes = facts.as_slice();
+        TIMES[k].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);let t=std::time::Instant::now();let bytes = facts.as_slice();
         let section = Self::section(bytes, part)?;
         #[cfg(test)]
         let _timer = crate::route_probe::start("decode");
-        decode(section, bytes.len())
+        let v=decode(section,bytes.len());TIMES[2].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);v
     }
     fn section(bytes: &[u8], part: Section) -> Result<&[u8]> {
         let header = bytes.first_chunk::<8>().ok_or(Error::Invalid)?;
@@ -380,14 +381,14 @@ impl Shared {
         // or admitting a hot slot, and keep the source lease through parsing.
         // Unavailable can indicate an I/O failure. Only a successful probe
         // without facts authorizes the fallback, never a second source read.
-        let cached = h.read_cached_facts(&r.session_id, &self.analysis, uri, c)?;
-        let snap = &cached.snapshot;
+        let t=std::time::Instant::now();let cached = h.read_cached_facts(&r.session_id, &self.analysis, uri, c)?;
+        TIMES[6].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);let t=std::time::Instant::now();let snap = &cached.snapshot;
         if snap.revision != r.revision {
             return Err(Error::Stale);
         }
         if let Some(hit) = &cached.facts {
             let unit = Self::section(hit.as_slice(), Section::Unit)?;
-            return serde_json::from_slice(unit).map_err(|_| Error::Invalid);
+            let v=serde_json::from_slice(unit).map_err(|_|Error::Invalid);TIMES[7].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);return v;
         }
         self.parses.fetch_add(1, Ordering::Relaxed);
         let tree = parser

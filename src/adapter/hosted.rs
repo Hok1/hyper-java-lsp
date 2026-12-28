@@ -308,7 +308,8 @@ impl JavaProvider {
                     } else {
                         java_unit(shared, uri)?
                     };
-                    accept(&mut files, uri, unit, &mut method)?;
+                    let t=std::time::Instant::now();accept(&mut files, uri, unit, &mut method)?;
+                    shared::TIMES[5].fetch_add(t.elapsed().as_nanos() as usize,std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
                 let transient;
@@ -350,7 +351,7 @@ impl JavaProvider {
                 let unit = if config::supported(uri) {
                     config::parse(uri, text)
                 } else if uri.ends_with(".xml") {
-                    mapper(text)
+                    {let t=std::time::Instant::now();let v=mapper(text);shared::TIMES[3].fetch_add(t.elapsed().as_nanos() as usize,std::sync::atomic::Ordering::Relaxed);v}
                 } else if let Some(shared) = &self.shared {
                     java_unit(shared, uri)?
                 } else {
@@ -379,7 +380,9 @@ impl JavaProvider {
         let state = cache.as_ref().ok_or(Error::Unavailable)?;
         #[cfg(test)]
         let query_timer = crate::route_probe::start("output");
-        let value = query(&state.engine, symbols.map(|scan| scan.finish(r)))?;
+        let t=std::time::Instant::now();let value = query(&state.engine, symbols.map(|scan| scan.finish(r)))?;
+        shared::TIMES[4].fetch_add(t.elapsed().as_nanos() as usize,std::sync::atomic::Ordering::Relaxed);
+        println!("STAGE {:?}",shared::TIMES.each_ref().map(|v|v.swap(0,std::sync::atomic::Ordering::Relaxed)/1000));
         #[cfg(test)]
         drop(query_timer);
         #[cfg(test)]
