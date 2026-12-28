@@ -12,10 +12,14 @@ fn masked(unit: &Unit, name: &str) -> bool {
         .iter()
         .any(|m| m == name.rsplit('.').next().unwrap_or(name))
 }
+fn masked_args(u: &Unit, s: &Site) -> bool {
+    u.masked_args.contains(&(s.line, s.col))
+}
 fn can_widen(hit: &Site, source: &Unit) -> bool {
     hit.call
         && hit.kind == "method"
-        && !hit.args.iter().any(|a| a == "?" || masked(source, a))
+        && !masked_args(source, hit)
+        && !hit.args.iter().any(|a| a == "?")
         && hit.args.iter().any(|a| {
             !matches!(
                 a.as_str(),
@@ -88,7 +92,7 @@ impl Nominal<'_> {
             return true;
         }
         if self.0.is_empty()
-            || m.args.iter().any(|n| masked(unit, n))
+            || masked_args(unit, m)
             || m.kind != "method"
             || !self.applicable(call, m)
         {
@@ -100,7 +104,7 @@ impl Nominal<'_> {
                 && other.name == m.name
                 && other.owner == m.owner
                 && other.args != m.args
-                && !other.args.iter().any(|n| masked(unit, n))
+                && !masked_args(unit, other)
                 && self.applicable(call, other)
                 && self.applicable(other, m)
                 && !self.applicable(m, other)
@@ -1252,6 +1256,17 @@ impl Provider {
                                     x.args == hit.args
                                 })
                     {
+                        if !nominal.0.is_empty()
+                            && f.sites.iter().any(|m| {
+                                !m.call
+                                    && m.owner == x.owner
+                                    && m.name == x.name
+                                    && m.args.len() == hit.args.len()
+                                    && masked_args(f, m)
+                            })
+                        {
+                            inferred = true;
+                        }
                         inferred |= conditional || x.args.iter().chain(&hit.args).any(|a| a == "?");
                         if r["operation"] == "hover" {
                             emit(&|| {

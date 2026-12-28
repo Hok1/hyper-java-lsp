@@ -53,6 +53,8 @@ struct Unit {
     // widening if a type variable or conflicting import can mask its name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     masked_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    masked_args: Vec<(u32, u32)>,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
     uses: std::collections::BTreeMap<String, Vec<Span>>,
     builders: Vec<String>,

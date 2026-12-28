@@ -544,7 +544,12 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
+        // An unprepared widening scan needs the entire type graph. Once
+        // its rows exceed one working allowance, probe without admission.
+        if (method.row_bytes <= self.store_limit
+            && (!method.widen || method.row_bytes <= self.working_bytes as u64))
+            || self.working_bytes < 65536
+        {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
             // Use full encoded row bytes as a scheduling hint, not a memory cap:
             // one-shot reads still authorize, hash and validate every row.
@@ -674,7 +679,8 @@ fn method_row(
         base: std::collections::BTreeMap<String, String>,
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
-    if text.contains('\\')
+    if scan.widen
+        || text.contains('\\')
         || text.contains(&scan.name)
         || (op == Operation::References && text.contains(scan.owner.as_ref()))
     {
