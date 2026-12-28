@@ -215,7 +215,7 @@ fn inline_two_sessions() {
             .iter()
             .map(|(u, t)| Change::Saved {
                 uri: u.clone(),
-                text: t.clone(),
+                text: Arc::<str>::from(t.as_ref()),
             })
             .collect::<Vec<_>>(),
     )
