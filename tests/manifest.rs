@@ -1612,3 +1612,75 @@ fn verified_sqlite_method_targets_are_reauthorized_and_released() {
     assert!(old.read_with_facts("S", java.analysis(), IMPL, &c).is_err());
     assert_eq!(budget.in_use(), 0);
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn mapper_is_durable_in_both_directions_and_session_edits_are_private() {
+    const XML: &str = "file:///fixture/Mapper.xml";
+    const J: &str = "interface Api {void run();}";
+    const X: &str = r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#;
+    let disk = Disk::new();
+    let files = Arc::new(Sources(std::collections::BTreeMap::from([
+        (API, J),
+        (XML, X),
+    ])));
+    for cold in [true, false] {
+        let rt = disk.open();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        let other = rt.session("B").unwrap();
+        let query = |session: Arc<hyper_lsp_core::shared::Session>, id: &str, src: &str| {
+            let p = java.provider_with_files(session, files.clone());
+            let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+            let mut q = request(
+                &h,
+                "definition",
+                0,
+                files.read(src).unwrap().find("run").unwrap() as u32,
+            );
+            q.session_id = id.into();
+            q.document.as_mut().unwrap().uri = src.into();
+            collect(&p, &h, &q, &Cancellation::default())
+        };
+        for (src, dst) in [(API, XML), (XML, API)] {
+            let page = query(s.clone(), "S", src);
+            assert_eq!(page.items.len(), 1, "{page:?}");
+            assert_eq!(page.items[0].uri, dst);
+            assert_eq!(page.items[0].confidence, Confidence::Exact);
+        }
+        let stats = rt.cache_stats().unwrap();
+        eprintln!(
+            "MAPPER cold={cold} writes={} hits={}",
+            stats.writes, stats.hits
+        );
+        if cold {
+            assert_eq!(stats.writes, 2);
+        } else {
+            assert_eq!(stats.writes, 0);
+            assert!(stats.hits >= 2);
+        }
+        rt.apply(&[Change::Edit {
+            session: "S".into(),
+            document: Document {
+                uri: XML.into(),
+                version: 2,
+            },
+            text: X.replace("run", "ran").into(),
+        }])
+        .unwrap();
+        assert!(
+            !query(s.clone(), "S", API)
+                .items
+                .iter()
+                .any(|i| i.uri == XML)
+        );
+        assert_eq!(query(other, "B", API).items[0].uri, XML);
+        rt.apply(&[Change::Close {
+            session: "S".into(),
+            uri: XML.into(),
+        }])
+        .unwrap();
+        assert_eq!(query(s, "S", API).items[0].uri, XML);
+        assert_eq!(rt.cache_stats().unwrap().writes, stats.writes);
+    }
+}
