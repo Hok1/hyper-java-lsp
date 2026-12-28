@@ -558,3 +558,45 @@ fn independent_producer_fences() {
     rt.try_revoke().unwrap();
     assert!(h.read("S", API).is_err());
 }
+#[test]
+fn missing_java_reuses_parser_minimum_after_reopen() {
+    let dir = super::Cache::new();
+    let c = Cancellation::default();
+    let api = "interface Api {void run();}";
+    {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        rt.apply(&[Change::Saved {
+            uri: API.into(),
+            text: api.into(),
+        }])
+        .unwrap();
+        s.facts_batch(&[s.view(java.analysis(), API).unwrap()], &c)
+            .unwrap();
+    }
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 65_535).unwrap();
+    let s = rt.session("S").unwrap();
+    let files = Arc::new(Event {
+        docs: BTreeMap::from([
+            (API.into(), Arc::from(api)),
+            (
+                Z.into(),
+                Arc::from("class Z implements Api {public void run(){}}"),
+            ),
+        ]),
+        epoch: 1.into(),
+        calls: 0.into(),
+        visits: 0.into(),
+    });
+    let mut p = java.provider_with_files(s, files);
+    assert!(p.prepare_navigation("S", &c).unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"low","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20}})).unwrap();
+    let page = collect(&p, &h, &q, &c);
+    assert_eq!(page.status, Status::BudgetExceeded, "{page:?}");
+    assert!(!page.complete && page.items.is_empty());
+    assert_eq!(java.parses(), 0);
+    assert!(rt.cache_stats().unwrap().hits > 0);
+}
