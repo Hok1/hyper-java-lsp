@@ -466,7 +466,10 @@ fn independent_producer_fences() {
     );
     rt.release_saved(&s, s.revision(), &[API, XL], &c).unwrap();
     docs.insert(NEW_XML.into(), "<other/>".into());
-    docs.insert(NEW_JAVA.into(), "class Fresh {}".into());
+    docs.insert(
+        NEW_JAVA.into(),
+        "class Fresh implements Api { public void run(){} }".into(),
+    );
     let host = Arc::new(Event {
         docs,
         epoch: 1.into(),
@@ -495,12 +498,25 @@ fn independent_producer_fences() {
             &mut |_| panic!("no key, no emission"),
         )
     };
+    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"test","revision":h.revision(),"operation":"definition","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
+    let mut implementation = q.clone();
+    implementation.operation = Operation::Implementation;
+    let previous = rt.cache_stats().unwrap().writes;
+    let first = collect(&p, &h, &implementation, &c);
+    assert_eq!(
+        first.status,
+        Status::Ok,
+        "unprojected input must not invalidate its own proof: {first:?}"
+    );
+    assert!(first.complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].uri, NEW_JAVA);
+    assert_eq!(rt.cache_stats().unwrap().writes, previous);
     let js = bind(j);
     let xml = bind(x);
     h.file_facts("S", x, NEW_XML, &c).unwrap();
     assert_eq!(verify(&js, j), Ok(false));
     assert_eq!(verify(&xml, x), Err(Error::Stale));
-    let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"test","revision":h.revision(),"operation":"definition","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
     let old = collect(&p, &h, &q, &c);
     assert_eq!(
         old.status,
