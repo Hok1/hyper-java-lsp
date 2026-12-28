@@ -1855,3 +1855,94 @@ fn mapper_is_durable_in_both_directions_and_session_edits_are_private() {
         }
     }
 }
+
+// The host invalidates its old binding permanently before recalibrating.
+// No native watcher is simulated here: this exercises the H1 handoff after loss.
+#[test]
+fn lost_manifest_rejects_late_tail_and_false_empty_without_source_access() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    struct Binding {
+        current: AtomicBool,
+        calls: AtomicUsize,
+        noise: usize,
+    }
+    impl WorkspaceFiles for Binding {
+        fn current(&self) -> bool {
+            self.current.load(SeqCst)
+        }
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            self.calls.fetch_add(1, SeqCst);
+            f(API)?;
+            for i in 0..self.noise {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                f(&format!("file:///fixture/F{i:05}.java"))?;
+            }
+            f("file:///fixture/Y.java")?;
+            f(IMPL)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            self.calls.fetch_add(1, SeqCst);
+            if uri == "file:///fixture/Y.java" {
+                Ok("class Y implements Api {public void run(Long id){} }".into())
+            } else {
+                Files.read(uri)
+            }
+        }
+    }
+    for noise in [100, 10_000] {
+        let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(32_000_000))).unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        let bind = || {
+            let files = Arc::new(Binding {
+                current: true.into(),
+                calls: 0.into(),
+                noise,
+            });
+            let p = java.provider_with_files(s.clone(), files.clone());
+            let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+            (files, p, h)
+        };
+        let (old, p, h) = bind();
+        let c = Cancellation::default();
+        let mut q = request(&h, "implementation", 0, 20);
+        let first = collect(&p, &h, &q, &c);
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].uri, "file:///fixture/Y.java");
+        q.cursor = Some(first.next_cursor.unwrap());
+        let late = collect(&p, &h, &q, &c);
+        assert_eq!(late.items.len(), 1);
+        assert_eq!(late.items[0].uri, IMPL);
+        assert!(late.complete && late.next_cursor.is_none());
+        let pending = Delivery::begin(&h, &q, &c);
+        let empty = Delivery::begin(&h, &q, &c);
+        old.calls.store(0, SeqCst);
+        old.current.store(false, SeqCst);
+        let (new, other, next) = bind();
+        assert_eq!(new.calls.load(SeqCst), 0);
+        let reject = |page: Page| {
+            assert_eq!(page.status, Status::Stale, "{page:?}");
+            assert!(!page.complete && page.items.is_empty() && page.next_cursor.is_none());
+        };
+        reject(pending.finish(late));
+        reject(empty.finish(q.page(Status::Ok, vec![])));
+        reject(collect(&p, &h, &q, &c));
+        assert_eq!(old.calls.load(SeqCst), 0);
+        reject(collect(&other, &next, &q, &c));
+        let fresh = request(&next, "implementation", 0, 20);
+        let live = collect(&other, &next, &fresh, &c);
+        assert_eq!(live.items[0].uri, "file:///fixture/Y.java");
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(
+            collect(&other, &next, &fresh, &cancelled).status,
+            Status::Cancelled
+        );
+        rt.try_revoke().unwrap();
+        new.calls.store(0, SeqCst);
+        reject(collect(&other, &next, &fresh, &c));
+        assert_eq!(new.calls.load(SeqCst), 0);
+    }
+}
