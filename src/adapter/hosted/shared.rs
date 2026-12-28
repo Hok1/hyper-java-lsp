@@ -443,7 +443,7 @@ impl Shared {
                 |tree, text| Ok(crate::java::from_tree(tree, text)),
                 |bytes, row_len| {
                     method.row_bytes = method.row_bytes.saturating_add(row_len as u64);
-                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)
+                    method_row(bytes, method, r.operation)
                 },
             );
         }
@@ -462,7 +462,7 @@ impl Shared {
         }
         if let Some(hit) = &cached.facts {
             let unit = Self::section(hit.as_slice(), Section::Unit)?;
-            return serde_json::from_slice(unit).map_err(|_| Error::Invalid);
+            return method_row(unit, method, r.operation);
         }
         self.parses.fetch_add(1, Ordering::Relaxed);
         let tree = parser
@@ -535,4 +535,99 @@ impl JavaFacts {
             Ok(unit)
         })
     }
+}
+
+// In v11 every method name (including generated accessors) and shadow
+// owner is serialized verbatim. An escape anywhere invalidates that proof.
+// Positive/uncertain rows always follow the complete decoder. Negative rows
+// still need syntax gaps and the edges of intermediate implementations.
+fn method_row(
+    bytes: &[u8],
+    scan: &super::MethodScan,
+    op: hyper_lsp_core::Operation,
+) -> Result<Unit> {
+    use hyper_lsp_core::Operation;
+    #[derive(serde::Deserialize)]
+    struct Edges {
+        syntax_gap: bool,
+        parents: std::collections::BTreeMap<String, Vec<String>>,
+        base: std::collections::BTreeMap<String, String>,
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+    if text.contains('\\')
+        || text.contains(&scan.name)
+        || (op == Operation::References && text.contains(scan.owner.as_ref()))
+    {
+        return serde_json::from_str(text).map_err(|_| Error::Invalid);
+    }
+    let row: Edges = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
+    Ok(Unit {
+        syntax_gap: row.syntax_gap,
+        parents: row.parents,
+        base: row.base,
+        ..Unit::default()
+    })
+}
+
+#[test]
+fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shadowing() {
+    use hyper_lsp_core::Operation::*;
+    let mut unit = Unit {
+        syntax_gap: true,
+        ..Unit::default()
+    };
+    unit.parents
+        .insert("pkg.Child".into(), vec!["pkg.Api".into()]);
+    unit.base.insert("pkg.Child".into(), "pkg.Api".into());
+    unit.sites.push(crate::Site {
+        kind: "interface",
+        name: "Child".into(),
+        owner: "pkg.Child".into(),
+        line: 1,
+        col: 0,
+        end: 5,
+        call: false,
+        args: Box::default(),
+    });
+    let bytes = serde_json::to_vec(&unit).unwrap();
+    let mut scan = super::MethodScan {
+        name: "otherMethod".into(),
+        owner: "pkg.Other".into(),
+        zero_arg: true,
+        row_bytes: 0,
+    };
+    for op in [Definition, Implementation, References] {
+        let row = method_row(&bytes, &scan, op).unwrap();
+        assert!(row.syntax_gap);
+        assert!(row.sites.is_empty(), "unrelated sites decoded for {op:?}");
+        if op == Implementation {
+            assert_eq!(row.parents, unit.parents);
+            assert_eq!(row.base, unit.base);
+        }
+    }
+    assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
+    assert!(method_row(&[0xff], &scan, Definition).is_err());
+    let escaped = std::str::from_utf8(&bytes)
+        .unwrap()
+        .replace("Child", r"\u0043hild");
+    scan.name = "Child".into();
+    assert_eq!(
+        method_row(escaped.as_bytes(), &scan, Definition)
+            .unwrap()
+            .sites[0]
+            .name,
+        "Child"
+    );
+    scan.name = "otherMethod".into();
+    scan.owner = "pkg.Child".into();
+    assert_eq!(
+        method_row(&bytes, &scan, References).unwrap().sites.len(),
+        1
+    );
+    scan.name = "Child".into();
+    assert_eq!(
+        method_row(&bytes, &scan, Definition).unwrap().sites.len(),
+        1
+    );
+    assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
 }
