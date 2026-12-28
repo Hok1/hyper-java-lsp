@@ -695,6 +695,16 @@ impl HostServices for Attached {
     fn has_manifest(&self) -> bool {
         self.host.has_manifest()
     }
+    fn read_cached_facts(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<hyper_lsp_core::shared::CachedSnapshot> {
+        self.active()?;
+        self.host.read_cached_facts(id, analysis, uri, c)
+    }
     fn read_with_facts(
         &self,
         id: &str,

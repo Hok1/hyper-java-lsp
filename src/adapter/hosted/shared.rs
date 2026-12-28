@@ -44,6 +44,7 @@ pub struct JavaFacts {
     store_limit: u64,
     analysis: Analysis,
     parses: Arc<AtomicUsize>,
+    extractions: Arc<AtomicUsize>,
 }
 impl JavaFacts {
     pub fn install(rt: &Runtime, working_bytes: usize) -> Result<Self> {
@@ -61,6 +62,8 @@ impl JavaFacts {
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
+        let extractions = Arc::new(AtomicUsize::new(0));
+        let full = extractions.clone();
         rt.install_elastic(analysis.clone(), move |uri, text, c, out| {
             if !uri.ends_with(".java") {
                 return Err(Error::Invalid);
@@ -77,6 +80,7 @@ impl JavaFacts {
                 .set_language(&tree_sitter_java::LANGUAGE.into())
                 .map_err(|_| Error::Invalid)?;
             calls.fetch_add(1, Ordering::Relaxed);
+            full.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             let parse_timer = crate::route_probe::start("tree");
             let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
@@ -139,6 +143,7 @@ impl JavaFacts {
             store_limit,
             analysis,
             parses,
+            extractions,
             working_bytes,
         })
     }
@@ -147,6 +152,10 @@ impl JavaFacts {
     }
     pub fn parses(&self) -> usize {
         self.parses.load(Ordering::Relaxed)
+    }
+    /// Full shared extractor invocations, excluding parse-only query fallbacks.
+    pub fn full_extractions(&self) -> usize {
+        self.extractions.load(Ordering::Relaxed)
     }
     /// Bind a complete authorized inventory for exactly one session revision.
     pub fn provider_with_files(
@@ -259,20 +268,23 @@ impl Shared {
         #[cfg(test)]
         drop(fetch);
         let bytes = facts.as_slice();
+        let section = Self::section(bytes, part)?;
+        #[cfg(test)]
+        let _timer = crate::route_probe::start("decode");
+        decode(section, bytes.len())
+    }
+    fn section(bytes: &[u8], part: Section) -> Result<&[u8]> {
         let header = bytes.first_chunk::<8>().ok_or(Error::Invalid)?;
         let end = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
         let routes_end = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
         if routes_end <= 8 || end <= routes_end || end >= bytes.len() {
             return Err(Error::Invalid);
         }
-        let section = match part {
+        Ok(match part {
             Section::Routes => &bytes[8..routes_end],
             Section::Unit | Section::Scan => &bytes[routes_end..end],
             Section::Declarations => &bytes[end..],
-        };
-        #[cfg(test)]
-        let _timer = crate::route_probe::start("decode");
-        decode(section, bytes.len())
+        })
     }
     pub(super) fn structure_page(
         &self,
@@ -364,8 +376,30 @@ impl Shared {
             return Err(Error::Cancelled);
         }
         let _work = h.reserve(self.working_bytes)?;
-        let snap = h.read(&r.session_id, uri)?;
-        let _source = h.reserve(snap.text.len())?;
+        // A full database can still contain this URI. Probe without publishing
+        // or admitting a hot slot, and keep the source lease through parsing.
+        let cached;
+        let legacy;
+        let snap = match h.read_cached_facts(&r.session_id, &self.analysis, uri, c) {
+            Ok(pair) => {
+                cached = pair;
+                if cached.snapshot.revision != r.revision {
+                    return Err(Error::Stale);
+                }
+                if let Some(hit) = &cached.facts {
+                    let unit = Self::section(hit.as_slice(), Section::Unit)?;
+                    return serde_json::from_slice(unit).map_err(|_| Error::Invalid);
+                }
+                &cached.snapshot
+            }
+            Err(Error::Unavailable) => {
+                let source = h.read(&r.session_id, uri)?;
+                let lease = h.reserve(source.text.len())?;
+                legacy = (source, lease);
+                &legacy.0
+            }
+            Err(e) => return Err(e),
+        };
         if snap.revision != r.revision {
             return Err(Error::Stale);
         }
