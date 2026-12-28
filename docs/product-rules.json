@@ -46,5 +46,55 @@
     "basis": "H1 transport batch",
     "effect": "Follow nextCursor and emit exact locations only. Page status is not checked by this stdio adapter",
     "boundary": "tests/process.rs stdio_references_keep_the_tail_across_ten_thousand_locations"
+  },
+  {
+    "rule": "navigation.scope.origin",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": "if !doc.uri.ends_with(\".java\")",
+    "scope": "Windows persistent direct method candidates",
+    "unit": "file role by URI suffix",
+    "basis": "Existing Java source and mapper ownership, no change to authorized project membership",
+    "effect": "Other origins retain complete authorized traversal, including XML aliases",
+    "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
+  },
+  {
+    "rule": "navigation.scope.mapper",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": "uri.ends_with(\".xml\") && !uri.ends_with(\"/pom.xml\")",
+    "scope": "Windows persistent direct method candidates",
+    "unit": "file role by URI suffix",
+    "basis": "Existing Java source and mapper ownership, no change to authorized project membership",
+    "effect": "Keep POM inputs unconditional. Only exclude known non-mapper XML under its own verified scope",
+    "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
+  },
+  {
+    "rule": "navigation.scope.seed",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": ".filter(|uri| uri.ends_with(\".java\"))",
+    "scope": "Windows persistent direct method candidates",
+    "unit": "file role by URI suffix",
+    "basis": "Existing Java source and mapper ownership, no change to authorized project membership",
+    "effect": "Inspect inheritance edges for candidate Java units. Preserve all other inputs for the solver",
+    "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
+  },
+  {
+    "rule": "navigation.scope.reachable",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": "scan.extend(selected.into_iter().filter(|u| u.ends_with(\".java\")));",
+    "scope": "Windows persistent direct method candidates",
+    "unit": "file role by URI suffix",
+    "basis": "Existing Java source and mapper ownership, no change to authorized project membership",
+    "effect": "Expand the reachable Java parent closure to exhaustion including methodless intermediate classes",
+    "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
+  },
+  {
+    "rule": "navigation.scope.lease",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": ".saturating_add(std::mem::size_of::<(String, Lease)>() * 4);",
+    "scope": "Windows persistent direct method candidates",
+    "unit": "URI byte length plus four entry footprints per mapper exception",
+    "basis": "Internal resource estimate under the shared host budget",
+    "effect": "Account for transient tree overhead and URI bytes. On denial fail preparation and publish no plan",
+    "boundary": "tests/support/navigation.rs inline_two_sessions and calibrated_replacement, mapper alias, drafts and methodless Mid"
   }
 ]
