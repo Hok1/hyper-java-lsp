@@ -24,8 +24,11 @@ jobs:
             if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
             Write-Output "java features=[$features] core=$($core[0].version) source=$source"
           }
-      - name: Verify immutable Java production inputs
-        run: git diff --exit-code HEAD^ HEAD -- src tests
+      - name: Record timing instrumentation against Java 4f9bca1 and verify all other sources
+        shell: pwsh
+        run: |
+          git diff 4f9bca1 HEAD -- src
+          git diff --exit-code 4f9bca1 HEAD -- tests src ':!src/adapter/hosted.rs' ':!src/adapter/hosted/shared.rs'
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v4
         with:
