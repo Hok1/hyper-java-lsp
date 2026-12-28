@@ -1,7 +1,7 @@
 name: Disposable Java method projection and full provider comparison
 on:
   push:
-    branches: [bench/java-role-keys]
+    branches: [bench/java-owner-refs]
 permissions:
   contents: read
 jobs:
@@ -71,7 +71,7 @@ jobs:
             }
             $p.WaitForExit()
             Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
-            Get-Content "$variant.log" | Select-String '^(MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES )'
+            Get-Content "$variant.log" | Select-String -NoEmphasis '^(MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES )'
             if ($p.ExitCode){Get-Content "$variant.log" -Tail 12;throw "provider failure"}
             $rows=@(Get-Content "$variant.log" | Where-Object {$_ -match '^ENDPOINT '})
             $rows | ForEach-Object {Write-Output $_}

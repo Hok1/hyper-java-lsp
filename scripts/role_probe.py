@@ -35,11 +35,26 @@ s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
     }
     let paths=paths.into_iter().collect::<Vec<_>>();
 ''')
+s=s.replace('keys.insert(format!("R/{}",site.name));','''keys.insert(format!("R/{}",site.name));
+            keys.insert(format!("Q/{}/{}",site.name,site.owner));''')
+s=s.replace('for (_,key,_) in unit.accessors.keys()', '''for i in unit.competing_imports.keys(){
+            keys.insert(format!("C/{}",unit.sites[*i].name));
+        }
+        for (_,key,_) in unit.accessors.keys()''')
+s=s.replace('keys.push(format!("R/{}",m.name));','''let pos=r.position.as_ref().unwrap();
+            let (i,site)=super::site_at(&unit,pos.line,pos.character as usize).unwrap();
+            if std::env::var("PAIR").unwrap()=="baseline" || site.call || unit.competing_imports.contains_key(&i){
+                keys.push(format!("R/{}",m.name));
+            } else {
+                keys.push(format!("Q/{}/{}",m.name,m.owner));
+                keys.push(format!("C/{}",m.name));
+            }''')
+assert 'Q/{}/{}' in s and 'C/{}' in s
 assert 'P/{parent}' in s and 'P/{child}' in s and 'keys.push("E"' not in s
 p.write_text(s,encoding="utf8")
 p=Path('scripts/mixed.inc')
 s=p.read_text().replace('    println!("MANAGED parses=', '''
-    if mode=="projected" {
+    if mode!="holes" {
         for (op,uri,pos,n) in [
             ("definition",&caller,caller_pos,1),
             ("implementation",&api,api_pos,3),
@@ -66,4 +81,5 @@ s=p.read_text().replace('    println!("MANAGED parses=', '''
     }
     println!("MANAGED parses=''')
 assert 'RADIUS warm' in s
+s=s.replace('if mode=="baseline"{GENERATION.store(0,Relaxed);}', '')
 p.write_text(s)
