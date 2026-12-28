@@ -215,6 +215,12 @@ fn saved_source() {
     let base = url::Url::from_directory_path(dir.canonicalize().unwrap()).unwrap();
     let file = dir.join("Api.java");
     std::fs::write(&file, "interface Api { void old(); }").unwrap();
+    let mid = dir.join("Mid.java");
+    let impl_path = dir.join("Z.java");
+    let mid_uri = base.join("Mid.java").unwrap().to_string();
+    let parent = "interface Mid extends Api {}";
+    std::fs::write(&mid, parent).unwrap();
+    std::fs::write(&impl_path, "class Z implements Mid {public void next(){}}").unwrap();
     let caller = dir.join("Caller.java");
     let caller_uri = base.join("Caller.java").unwrap().to_string();
     let body = "class Caller { Api a; void f(){ a.next(); } }";
@@ -279,6 +285,32 @@ fn saved_source() {
     let call = |id| json!({"method":"textDocument/definition","id":id,"params":{"textDocument":{"uri":caller_uri},"position":{"line":0,"character":body.find("next").unwrap()}}});
     send(call(9));
     assert_eq!(read()["result"][0]["uri"], uri);
+    let implementation = |id| json!({"id":id,"method":"textDocument/implementation","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":25}}});
+    send(implementation(20));
+    assert_eq!(
+        read()["result"][0]["uri"],
+        base.join("Z.java").unwrap().as_str()
+    );
+    std::fs::remove_file(&mid).unwrap();
+    send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":mid_uri}}}));
+    send(implementation(21));
+    assert_eq!(read()["error"]["code"], -32801);
+    send(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":mid_uri,"version":4,"text":parent}}}),
+    );
+    send(
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":mid_uri,"version":3},"contentChanges":[{"text":"interface Mid {}"}]}}),
+    );
+    send(implementation(22));
+    assert_eq!(
+        read()["result"][0]["uri"],
+        base.join("Z.java").unwrap().as_str()
+    );
+    send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":mid_uri}}}));
+    send(implementation(23));
+    assert_eq!(read()["error"]["code"], -32801);
+    std::fs::write(&mid, parent).unwrap();
+    send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":mid_uri}}}));
     for id in [6, 7] {
         if id == 6 {
             let mut invalid = format!("{padding}interface Api {{ void newer(); }}").into_bytes();
@@ -304,6 +336,8 @@ fn saved_source() {
     send(json!({"method":"exit"}));
     assert!(child.wait().unwrap().success());
     std::fs::remove_file(file).unwrap();
+    std::fs::remove_file(mid).unwrap();
+    std::fs::remove_file(impl_path).unwrap();
     std::fs::remove_file(caller).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(a["result"][0]["range"]["end"]["character"], 26);
