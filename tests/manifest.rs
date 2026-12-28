@@ -1987,6 +1987,10 @@ fn widening_tail_keeps_authorization_without_encoding_unused_sections() {
     );
     assert_eq!(result.items[0].uri, IMPL);
     assert_eq!(result.items[0].confidence, Confidence::Exact);
+    assert_eq!(
+        result.items[0].range.start.character as usize,
+        files.read(IMPL).unwrap().find("refresh(Parent").unwrap()
+    );
     assert_eq!(java.parses(), 516);
     assert!(
         java.full_extractions() < java.parses(),
@@ -1995,6 +1999,7 @@ fn widening_tail_keeps_authorization_without_encoding_unused_sections() {
     );
     files.0.store(true, Relaxed);
     let denied = collect(&p, &h, &q, &c);
+    assert_eq!(denied.status, Status::Error, "{denied:?}");
     assert!(!denied.complete && denied.items.is_empty());
     c.cancel();
     assert_eq!(collect(&p, &h, &q, &c).status, Status::Cancelled);
