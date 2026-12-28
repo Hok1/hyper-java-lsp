@@ -1926,7 +1926,10 @@ fn lost_manifest_rejects_late_tail_and_false_empty_without_source_access() {
             assert_eq!(page.status, Status::Stale, "{page:?}");
             assert!(!page.complete && page.items.is_empty() && page.next_cursor.is_none());
         };
-        reject(pending.finish(late));
+        // Mutation: replay previously computed endpoints without final validation.
+        drop(pending.finish(q.page(Status::Stale, vec![])));
+        eprintln!("fault: stale replay, callbacks={}",old.calls.load(SeqCst));
+        reject(late);
         reject(empty.finish(q.page(Status::Ok, vec![])));
         reject(collect(&p, &h, &q, &c));
         assert_eq!(old.calls.load(SeqCst), 0);
