@@ -272,6 +272,24 @@ fn saved_source() {
         );
         assert_eq!(page["result"][0]["range"]["end"]["character"], 26, "{page}");
     }
+    for id in [6, 7] {
+        if id == 6 {
+            let mut invalid = format!("{padding}interface Api {{ void newer(); }}").into_bytes();
+            invalid.push(0xff);
+            std::fs::write(&file, invalid).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
+        send(probe(id, 25));
+        let page = read();
+        assert_eq!(page["error"]["code"], -32801, "{page}");
+        assert!(page.get("result").is_none());
+    }
+    std::fs::write(&file, "// restored\ninterface Api { void valid(); }").unwrap();
+    send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
+    send(probe(8, 25));
+    assert_eq!(read()["result"][0]["range"]["start"]["character"], 21);
     send(json!({"id":3,"method":"shutdown"}));
     assert_eq!(read()["id"], 3);
     send(json!({"method":"exit"}));
