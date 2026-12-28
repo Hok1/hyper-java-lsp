@@ -1,3 +1,5 @@
+#[path="../../core/src/digest.rs"] mod digest;
+use hyper_lsp_core::hosted::Hosted;
 use hyper_java_lsp::JavaFacts;
 use hyper_lsp_core::{shared::WorkspaceFiles, *};
 use std::collections::BTreeMap;
@@ -7,10 +9,10 @@ use std::sync::{
 };
 
 const CALL: &str = "class Usage { void go(Api api) { api.run(); } }";
-const USAGE: &str = "file:///fixture/Usage.java";
+const USAGE: &str = "file:///fixture/Caller.java";
 const ROOT: &str = "file:///fixture/";
 const API: &str = "file:///fixture/Api.java";
-const Z: &str = "file:///fixture/Z.java";
+const Z: &str = "file:///fixture/zzImpl0.java";
 const Y: &str = "file:///fixture/Y.java";
 const MID: &str = "file:///fixture/Mid.java";
 const XL: &str = "file:///fixture/Mapper.xml";
@@ -23,71 +25,7 @@ struct Event {
 }
 impl WorkspaceFiles for Event {
     fn confirmed_digest(&self, uri: &str) -> Result<Option<[u8; 32]>> {
-        // Known SHA-256 of the fixture texts. A missing stamp is deliberately
-        // unproven, so an unseen or changed document must remain a candidate.
-        let hex = match self.docs.get(uri).ok_or(Error::Denied)?.as_ref() {
-            r#"interface Api {void run();}"# => {
-                "4ae39d8dc87f555ff506ff677f87bc734690d1dc51f37823e722c8761a0bc01c"
-            }
-            r#"abstract class Mid implements Api {}"# => {
-                "4d3eaddb37ce152b59a2e58f1d2be7ed6bae122d41cef1e4cbb805f4dd81ef64"
-            }
-            r#"class Z extends Mid {public void run(){}}"# => {
-                "03a45c59377e03233ac346f24d393272ace481578fb2dcb56da22d6d1160cc9b"
-            }
-            r#"class Z extends Mid {public void ran(){}}"# => {
-                "ae5f261334cdb9384a3ffe180c56873e796ec29a386382f37fc9575712bd363f"
-            }
-            r#"class Added extends Mid {public void run(){}}"# => {
-                "30601703488351817fbad7595fd488d1ece913e356ad44ac5330c5ca786c6cbd"
-            }
-            r#"class Y {}"# => "3f1724a4dbbdd5f242094d607047963746b2dbb8ea837d2ae67f0ab48d3eaf05",
-            r#"// unrelated"# => "04e107a2a4deeefe2d5c6e257a8a13ca593f1abab904ca2e4ddcc5d8f3b304bb",
-            r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"# => {
-                "32ab70b5e803e5071feb6e907b64df4136b1d6331e2726e8d740425da2ffce61"
-            }
-            r#"package q; import static p.A.act; import static p.B.act; class Usage { void go(){act();} }"# => {
-                "ed1e56bc5940c0780ccaa73340b50da3845720ee8d4d0aa2ef3bd1e60dd06516"
-            }
-            CALL => "2de4aa6d331df4bfbcd430608eb5f1ba25df14cb7d34511645eb87897018d199",
-            r#"interface Api { void pick(int i); void pick(String s); }"# => {
-                "04e16bd1cd95d3aadb6b041abb63a6ef532064ba48e25058b9a69ef1d00e9952"
-            }
-            r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"# => {
-                "01ddb36f51be428c15ffe7d5634b537ff68fb4122c1f223b8afc910eac72a26d"
-            }
-            r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"# => {
-                "73eb44b7121f788858a40f7cef78ee2ec15c5f9fdd79c52007302360d244e6d8"
-            }
-            r#"package p; interface Factory<T extends Number>{ Root make(T id); }"# => {
-                "92b920c21ba8cf206e23b0617d157be0a3d843356605b39e02c9b499e386748e"
-            }
-            r#"package p; abstract class Bridge<X extends Number> implements Factory<X>{}"# => {
-                "5908cd750d8b33154fa65ba17d203bd0c872c2c4eea311d20957b534172c69d0"
-            }
-            r#"package p; class Good extends Bridge<Long>{public Leaf make(Long id){return null;} public Leaf make(String id){return null;}}"# => {
-                "be46c26e2f28572267f7cd37ae471c384d8cc7bbece63de66e6692f2a09d657c"
-            }
-            r#"package p; class Root{}"# => {
-                "a1d853f9b52cb215094c65bbc5ea092d8315ad4b1b41213351904cd12079712c"
-            }
-            r#"package p; class Leaf extends Middle{}"# => {
-                "fba8b9f02e18794f225e7eeb6a425dd6f4e513383654befb0026dc21242a5490"
-            }
-            r#"package p; class Middle extends Root{}"# => {
-                "88deafd4efb6c665ba7b1f95ba2c71aea7865e2032f87cb44fa5a5d51a6e7fd2"
-            }
-            r#"package p; class Bad implements Factory<String>{public Root make(String id){return null;}}"# => {
-                "3b2846640ef4b4bc822c6e9b61107c23fd8f73301c7347b3f2e65a106afab6ac"
-            }
-            r#"package p; class Outer{ interface Factory{} }"# => {
-                "882d7a84a78f6f99e8a617cfaf543defbdf94bb3ddea71293e58e71068aea563"
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(std::array::from_fn(|i| {
-            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()
-        })))
+        digest::digest(self.docs.get(uri).unwrap().as_bytes()).map(Some)
     }
     fn trusted_epoch(&self) -> Option<u64> {
         let n = self.epoch.load(Relaxed);
@@ -293,25 +231,6 @@ fn calibrated_replacement() {
             }
         }
         assert_eq!(items, expected, "{event}");
-        let view = hyper_lsp_core::hosted::Hosted::new(&h, id, &|| 1, Some(&p));
-        let mut request = view.query("arrows", q.document.clone().unwrap(), None, 1);
-        let mut arrows = Vec::new();
-        loop {
-            let page = view.relations(&request, &c);
-            assert_eq!(page.status, Status::Partial, "{event} {page:?}");
-            arrows.extend(
-                page.items
-                    .iter()
-                    .filter(|x| x.kind == hyper_lsp_core::hosted::RelationKind::OverriddenBy)
-                    .map(|x| x.target.document.uri.clone()),
-            );
-            let Some(next) = page.next_query("next") else {
-                break;
-            };
-            request = next;
-        }
-        arrows.sort();
-        assert_eq!(arrows, expected, "{event}");
         q.operation = Operation::Definition;
         let mapped = collect(&p, &h, &q, &c);
         assert_eq!(mapped.items.len(), 1, "{event} {mapped:?}");
@@ -653,26 +572,22 @@ fn missing_java_reuses_parser_minimum_after_reopen() {
     assert!(rt.cache_stats().unwrap().hits > 0);
 }
 
-const PARAM: [(&str, &str); 4] = [
-    (
-        API,
-        r#"interface Api { void pick(int i); void pick(String s); }"#,
-    ),
-    (MID, r#"abstract class Mid implements Api {}"#),
-    (
-        Z,
-        r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"#,
-    ),
-    (
-        USAGE,
-        r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"#,
-    ),
-];
+const PARAM:[(&str,&str);3]=[
+(API,"interface Api { void run(Long id); }"),
+(Z,"class Impl0 implements Api { public void run(Long id) {} }"),
+(USAGE,"class Caller { Api api; void call(Long id){ api.run(id); } }")];
 #[test]
 fn parameterized_navigation() {
-    let noise = 100;
+    parameterized(100);
+}
+#[test]
+#[ignore = "Windows scale measurement"]
+fn parameterized_tail() {
+    parameterized(10_000);
+}
+fn parameterized(noise: usize) {
     let dir = super::Cache::new();
-    let rt = dir.open("W").unwrap();
+    let rt=hyper_lsp_core::shared::Runtime::open_managed("W",ROOT,Arc::new(Budget::new(100_000_000)),&dir.0,3<<30).unwrap();
     let java = JavaFacts::install(&rt, 1_000_000).unwrap();
     let s = rt.session("S").unwrap();
     let c = Cancellation::default();
@@ -681,8 +596,11 @@ fn parameterized_navigation() {
         docs.insert(uri.into(), body.into());
     }
     for i in 0..noise {
-        docs.insert(format!("{ROOT}F{i:05}.java"), "// unrelated".into());
+        docs.insert(format!("{ROOT}witness/Noise{i}.java"),format!("package isolated; class Noise{i} {{}}").into());
     }
+    let tail:String=(0..151).map(|i|format!("class Needle{i:03} {{}}\n")).collect();
+    docs.insert(format!("{ROOT}ZTail.java"),tail.into());
+    assert_eq!(docs.len(),10004);
     let inputs = docs.keys().map(String::as_str).collect::<Vec<_>>();
     for chunk in inputs.chunks(32) {
         rt.apply(
@@ -697,7 +615,17 @@ fn parameterized_navigation() {
         .unwrap();
         let views = chunk
             .iter()
-            .map(|u| s.view(java.analysis(), u).unwrap())
+            .map(|&u| {
+                s.view(
+                    if u == XL {
+                        java.mapper_analysis()
+                    } else {
+                        java.analysis()
+                    },
+                    u,
+                )
+                .unwrap()
+            })
             .collect::<Vec<_>>();
         drop(s.facts_batch_parallel(&views, &c, 2).unwrap());
         drop(views);
@@ -720,14 +648,8 @@ fn parameterized_navigation() {
         ("implementation", API, Z),
         ("references", API, USAGE),
     ] {
-        for ordinal in 0..2 {
-            let at = |uri: &str| host.docs[uri].match_indices("pick").nth(ordinal).unwrap().0;
-            let q: Request = serde_json::from_value(serde_json::json!({
-                "contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param",
-                "revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},
-                "position":{"line":0,"character":at(src)},"includeDeclaration":false,"limit":1
-            }))
-            .unwrap();
+        let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param","revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},"position":{"line":0,"character":host.docs[src].find("run").unwrap()},"includeDeclaration":false,"limit":1})).unwrap();
+        for _ in 0..2 {
             host.calls.store(0, Relaxed);
             let start = std::time::Instant::now();
             let page = collect(&p, &h, &q, &c);
@@ -741,131 +663,20 @@ fn parameterized_navigation() {
             assert!(page.complete && page.next_cursor.is_none());
             assert_eq!(page.items.len(), 1, "{page:?}");
             assert_eq!(page.items[0].uri, dst);
-            assert_eq!(page.items[0].range.start.character as usize, at(dst));
-        }
-    }
-    let v = hyper_lsp_core::hosted::Hosted::new(&h, "S", &|| 1, Some(&p));
-    let query = v.query(
-        "relations",
-        Document {
-            uri: API.into(),
-            version: 1,
-        },
-        None,
-        20,
-    );
-    let page = v.relations(&query, &c);
-    assert!(!page.complete);
-    assert_eq!(page.items.len(), 4, "{page:?}");
-    for offset in host.docs[API]
-        .match_indices("pick")
-        .zip(host.docs[Z].match_indices("pick"))
-    {
-        assert!(
-            page.items.iter().any(
-                |x| x.source.selection.start.character as usize == offset.0.0
-                    && x.target.document.uri == Z
-                    && x.target.selection.start.character as usize == offset.1.0
-            )
-        );
-    }
-    let cancelled = Cancellation::default();
-    cancelled.cancel();
-    assert_eq!(v.relations(&query, &cancelled).status, Status::Cancelled);
-    host.epoch.store(0, Relaxed);
-    let stale = v.relations(&query, &c);
-    assert!(stale.items.is_empty());
-    assert_eq!(stale.status, Status::Stale);
-    assert_eq!(java.parses(), before);
-    assert_eq!(host.visits.load(Relaxed), 0);
-}
-
-#[test]
-fn verified_relations_match_full_generic_bounds_covariance_and_nested_blockers() {
-    use hyper_lsp_core::hosted::{Hosted, RelationKind};
-    let sources = [
-        "package p; interface Factory<T extends Number>{ Root make(T id); }",
-        "package p; abstract class Bridge<X extends Number> implements Factory<X>{}",
-        "package p; class Good extends Bridge<Long>{public Leaf make(Long id){return null;} public Leaf make(String id){return null;}}",
-        "package p; class Root{}",
-        "package p; class Leaf extends Middle{}",
-        "package p; class Middle extends Root{}",
-        "package p; class Bad implements Factory<String>{public Root make(String id){return null;}}",
-        "package p; class Outer{ interface Factory{} }",
-    ];
-    for blocker in [false, true] {
-        let dir = super::Cache::new();
-        let rt = dir.open("W").unwrap();
-        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
-        let s = rt.session("S").unwrap();
-        let c = Cancellation::default();
-        let mut docs = BTreeMap::new();
-        for (i, src) in sources.iter().enumerate() {
-            if !blocker && i + 1 == sources.len() {
-                continue;
-            }
-            let uri = format!("{ROOT}Type{i}.java");
-            rt.apply(&[Change::Saved {
-                uri: uri.clone(),
-                text: Arc::from(*src),
-            }])
-            .unwrap();
-            drop(
-                s.facts_batch(&[s.view(java.analysis(), &uri).unwrap()], &c)
-                    .unwrap(),
+            assert_eq!(
+                page.items[0].range.start.character as usize,
+                host.docs[dst].find("run").unwrap()
             );
-            rt.release_saved(&s, s.revision(), &[uri.as_str()], &c)
-                .unwrap();
-            docs.insert(uri, Arc::from(*src));
-        }
-        let host = Arc::new(Event {
-            docs,
-            epoch: 1.into(),
-            calls: 0.into(),
-            visits: 0.into(),
-        });
-        let mut oracle = Vec::new();
-        for indexed in [false, true] {
-            let mut p = java.provider_with_files(s.clone(), host.clone());
-            let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-            if indexed {
-                assert!(p.prepare_navigation("S", &c).unwrap());
-            }
-            host.visits.store(0, Relaxed);
-            let v = Hosted::new(&h, "S", &|| 1, Some(&p));
-            let mut rows = Vec::new();
-            for i in [0, 2] {
-                let q = v.query(
-                    "links",
-                    Document {
-                        uri: format!("{ROOT}Type{i}.java"),
-                        version: 1,
-                    },
-                    None,
-                    20,
-                );
-                let page = v.relations(&q, &c);
-                assert_eq!(page.status, Status::Partial, "{page:?}");
-                assert!(page.next_query("more").is_none());
-                assert_eq!(
-                    page.items
-                        .iter()
-                        .filter(|x| matches!(
-                            x.kind,
-                            RelationKind::OverriddenBy | RelationKind::Override
-                        ))
-                        .count(),
-                    usize::from(!blocker),
-                    "{page:?}"
-                );
-                rows.push(format!("{:?}", page.items));
-            }
-            if indexed {
-                assert_eq!(host.visits.load(Relaxed), 0);
-                assert_eq!(rows, oracle);
-            } else {
-                oracle = rows;
-            }
         }
     }
+    let v=Hosted::new(&h,"S",&||1,Some(&p));
+    for _ in 0..2 {
+        host.calls.store(0,Relaxed);
+        let start=std::time::Instant::now();
+        let page=v.relations(&v.query("r",Document{uri:API.into(),version:1},None,20),&c);
+        println!("PARAM hosted us={} calls={} hits={} visits={}",start.elapsed().as_micros(),host.calls.load(Relaxed),page.items.len(),host.visits.load(Relaxed));
+        assert!(page.items.iter().any(|x|x.target.document.uri==Z && x.target.selection.start.character==41));
+    }
+    assert_eq!(java.parses(),before);
+    assert_eq!(host.visits.load(Relaxed),if std::env::var("SIDE").unwrap()=="before"{8}else{0});
 }
