@@ -3,6 +3,66 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// Only unique, source-backed nominal declarations can prove widening.
+// Never erase generic arguments or infer a type from its simple name.
+#[derive(Default)]
+struct Nominal<'a>(HashMap<&'a str, Option<&'a Unit>>);
+impl Nominal<'_> {
+    fn narrower(&self, sub: &str, sup: &str) -> bool {
+        if sub == sup {
+            return true;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = vec![sub];
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(Some(unit)) = self.0.get(name) else {
+                continue;
+            };
+            if name == sup {
+                return true;
+            }
+            todo.extend(unit.base.get(name).map(String::as_str));
+            todo.extend(
+                unit.parents
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            );
+        }
+        false
+    }
+    fn applicable(&self, actual: &Site, formal: &Site) -> bool {
+        actual.args.len() == formal.args.len()
+            && actual
+                .args
+                .iter()
+                .zip(&formal.args)
+                .all(|(a, b)| self.narrower(a, b))
+    }
+    fn accepts(&self, m: &Site, call: &Site, rows: &[Site]) -> bool {
+        if m.accepts(call, rows) {
+            return true;
+        }
+        if self.0.is_empty() || m.kind != "method" || !self.applicable(call, m) {
+            return false;
+        }
+        !rows.iter().any(|other| {
+            !other.call
+                && other.kind == m.kind
+                && other.name == m.name
+                && other.owner == m.owner
+                && other.args != m.args
+                && self.applicable(call, other)
+                && self.applicable(other, m)
+                && !self.applicable(m, other)
+        })
+    }
+}
+
 fn site_at(unit: &Unit, line: u32, col: usize) -> Option<(usize, &Site)> {
     unit.sites
         .iter()
@@ -804,6 +864,33 @@ impl Provider {
                 resolved = base
             }
             let origin = r["document"]["uri"].as_str().unwrap();
+            let mut nominal = Nominal::default();
+            if r["operation"] == "definition"
+                && hit.call
+                && hit.kind == "method"
+                && !hit.args.is_empty()
+                && !hit.args.iter().any(|a| a == "?")
+            {
+                for (uri, u) in visible() {
+                    if cancel() {
+                        return stop("cancelled");
+                    }
+                    if !self.modules.visible(origin, uri)
+                        || (uri.contains("/src/test/") && !origin.contains("/src/test/"))
+                    {
+                        continue;
+                    }
+                    for d in &u.sites {
+                        if matches!(d.kind, "class" | "interface" | "record" | "enum") {
+                            nominal
+                                .0
+                                .entry(&d.owner)
+                                .and_modify(|entry| *entry = None)
+                                .or_insert((!u.syntax_gap).then_some(u));
+                        }
+                    }
+                }
+            }
             let mut callers = self.modules.callers_of(origin);
             let mut descendants = std::collections::HashSet::new();
             if r["operation"] == "implementation" {
@@ -1118,7 +1205,7 @@ impl Provider {
                             && (from_xml
                                 || to_xml
                                 || if hit.call && !x.call {
-                                    x.accepts(hit, &f.sites)
+                                    nominal.accepts(x, hit, &f.sites)
                                 } else if x.call && !hit.call {
                                     hit.accepts(x, &source.sites)
                                 } else {
@@ -1161,7 +1248,7 @@ impl Provider {
                     );
                 }
             }
-            if hit.kind == "property" && total > 1 {
+            if (hit.kind == "property" || !nominal.0.is_empty()) && total > 1 {
                 inferred = true
             }
             if total == 0

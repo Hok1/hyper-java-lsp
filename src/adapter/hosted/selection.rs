@@ -150,6 +150,35 @@ impl JavaProvider {
         if !select(&keys, &mut paths)? {
             return Ok(None);
         }
+        // The declaring file alone cannot prove applicability. Include the
+        // actual argument owners and their transitive supertypes, including
+        // unproven overlays returned by Core on each lookup.
+        if r.operation == Operation::Definition && !m.zero_arg {
+            let pos = r.position.as_ref().ok_or(Error::Invalid)?;
+            let (_, call) = super::super::site_at(&unit, pos.line, pos.character as usize)
+                .ok_or(Error::Invalid)?;
+            let mut todo = call.args.to_vec();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut scanned = std::collections::BTreeSet::new();
+            while let Some(name) = todo.pop() {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let mut selected = std::collections::BTreeSet::new();
+                if !select(&[format!("O/{name}"), "*".into()], &mut selected)? {
+                    return Ok(None);
+                }
+                for uri in selected {
+                    if !scanned.insert(uri.clone()) {
+                        continue;
+                    }
+                    let row = shared.selected_unit(h, r, &uri, c, None)?;
+                    paths.insert(uri);
+                    todo.extend(row.base.into_values());
+                    todo.extend(row.parents.into_values().flatten());
+                }
+            }
+        }
         if r.operation == Operation::Implementation {
             let mut frontier = vec![m.owner.to_string()];
             let mut known = std::collections::BTreeSet::from([m.owner.to_string()]);

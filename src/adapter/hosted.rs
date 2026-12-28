@@ -296,7 +296,13 @@ impl JavaProvider {
                     } else if uri.ends_with(".java")
                         && let Some(m) = method.as_ref()
                     {
-                        if let Some(target) = method_target(unit, &m.name, &m.owner, r.operation) {
+                        if let Some(target) = project_method(
+                            unit,
+                            &m.name,
+                            &m.owner,
+                            r.operation,
+                            !m.zero_arg && r.operation == Operation::Definition,
+                        ) {
                             files.insert(uri.to_owned(), target);
                         }
                         return Ok(());
@@ -483,7 +489,17 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
     })
 }
 
-fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Option<Unit> {
+#[cfg(test)]
+fn method_target(unit: Unit, name: &str, owner: &str, op: Operation) -> Option<Unit> {
+    project_method(unit, name, owner, op, false)
+}
+fn project_method(
+    mut unit: Unit,
+    name: &str,
+    owner: &str,
+    op: Operation,
+    widening: bool,
+) -> Option<Unit> {
     // Generated accessors need original field indices, boolean alternatives
     // and explicit overrides. Preserve these units without reindexing.
     if op == Operation::Definition && unit.accessors.keys().any(|(_, key, _)| key == name) {
@@ -496,8 +512,7 @@ fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Opti
         ..Unit::default()
     };
     for (index, site) in unit.sites.into_iter().enumerate() {
-        let shadow = op == Operation::References
-            && site.owner.as_ref() == owner
+        let shadow = (widening || op == Operation::References && site.owner.as_ref() == owner)
             && matches!(site.kind, "class" | "interface" | "record" | "enum");
         if shadow || site.name == name && (!site.call || op == Operation::References) {
             // The selected owner alone is not proof when static imports compete.
@@ -507,7 +522,7 @@ fn method_target(mut unit: Unit, name: &str, owner: &str, op: Operation) -> Opti
             target.sites.push(site);
         }
     }
-    if op == Operation::Implementation {
+    if widening || op == Operation::Implementation {
         target.parents = unit.parents;
         target.base = unit.base;
     }

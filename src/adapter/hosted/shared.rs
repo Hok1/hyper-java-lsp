@@ -488,8 +488,10 @@ impl Shared {
             }
             let data = Self::section(hit.as_slice(), Section::Unit)?;
             return match method {
-                Some(m) => method_row(data, m, r.operation),
-                None => serde_json::from_slice(data).map_err(|_| Error::Invalid),
+                Some(m) if m.zero_arg || r.operation != hyper_lsp_core::Operation::Definition => {
+                    method_row(data, m, r.operation)
+                }
+                _ => serde_json::from_slice(data).map_err(|_| Error::Invalid),
             };
         }
         if !xml {
