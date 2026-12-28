@@ -59,7 +59,6 @@ impl WorkspaceFiles for Event {
             r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"# => {
                 "73eb44b7121f788858a40f7cef78ee2ec15c5f9fdd79c52007302360d244e6d8"
             }
-            r#"// filler"# => "8d49c52b5074b3555a01ddd22b58241a67c6b759524cd5521f8672428805a88b",
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -639,7 +638,7 @@ fn parameterized_navigation() {
         docs.insert(uri.into(), body.into());
     }
     for i in 0..noise {
-        docs.insert(format!("{ROOT}F{i:05}.java"), "// filler".into());
+        docs.insert(format!("{ROOT}F{i:05}.java"), "// unrelated".into());
     }
     let inputs = docs.keys().map(String::as_str).collect::<Vec<_>>();
     for chunk in inputs.chunks(32) {
@@ -678,8 +677,14 @@ fn parameterized_navigation() {
         ("implementation", API, Z),
         ("references", API, USAGE),
     ] {
-        let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param","revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},"position":{"line":0,"character":host.docs[src].find("pick").unwrap()},"includeDeclaration":false,"limit":1})).unwrap();
-        for _ in 0..2 {
+        for ordinal in 0..2 {
+            let at = |uri: &str| host.docs[uri].match_indices("pick").nth(ordinal).unwrap().0;
+            let q: Request = serde_json::from_value(serde_json::json!({
+                "contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param",
+                "revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},
+                "position":{"line":0,"character":at(src)},"includeDeclaration":false,"limit":1
+            }))
+            .unwrap();
             host.calls.store(0, Relaxed);
             let start = std::time::Instant::now();
             let page = collect(&p, &h, &q, &c);
@@ -693,10 +698,7 @@ fn parameterized_navigation() {
             assert!(page.complete && page.next_cursor.is_none());
             assert_eq!(page.items.len(), 1, "{page:?}");
             assert_eq!(page.items[0].uri, dst);
-            assert_eq!(
-                page.items[0].range.start.character as usize,
-                host.docs[dst].find("pick").unwrap()
-            );
+            assert_eq!(page.items[0].range.start.character as usize, at(dst));
         }
     }
     assert_eq!(java.parses(), before);
