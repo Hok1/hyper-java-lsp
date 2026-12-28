@@ -323,3 +323,113 @@ fn no_late_delivery() {
         assert!(pages[0].items.is_empty());
     }
 }
+
+fn mapper_hover(mapper: &str, ty: &str, needle: &str) -> Page {
+    let xml = format!(
+        r#"<mapper namespace="p.Mapper">
+<resultMap id="row" type="{ty}"/>
+<select id="load" resultMap="row">select User from users</select>
+</mapper>"#
+    );
+    let prefix = xml.split_once(needle).unwrap().0;
+    let pos = Position {
+        line: prefix.matches('\n').count() as u32,
+        character: prefix.rsplit('\n').next().unwrap().encode_utf16().count() as u32,
+    };
+    let docs = [
+        ("Mapper.xml", xml.as_str()),
+        ("Mapper.java", mapper),
+        (
+            "model/User.java",
+            "package model; public class User extends Base {}",
+        ),
+        ("other/User.java", "package other; class User {}"),
+        (
+            "src/test/java/Test.java",
+            "package p; interface Mapper { other.User load(); }",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, text)| (format!("file:///fixture/{name}"), Arc::from(text)))
+    .collect();
+    let p = JavaProvider::new(
+        "W1",
+        Arc::new(MemoryHost::new("file:///fixture/", CAP, 7, docs)),
+    );
+    let h = p.attach("W1", Value::Null, CAP).unwrap();
+    let mut r: Request = serde_json::from_value(fixture()["request"].clone()).unwrap();
+    r.operation = Operation::Hover;
+    r.document.as_mut().unwrap().uri = "file:///fixture/Mapper.xml".into();
+    r.position = Some(pos);
+    collect(&p, &h, &r, &Cancellation::default())
+}
+
+#[test]
+fn mapper_alias_hover_is_a_type_at_the_xml_token() {
+    let mapper = "package p; interface Mapper { java.util.List<model.User> load(); }";
+    let page = mapper_hover(mapper, "user", "user\"");
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.status, Status::Partial);
+    assert!(!page.complete);
+    let item = &page.items[0];
+    assert_eq!(item.uri, "file:///fixture/Mapper.xml");
+    assert_eq!(item.kind, "class");
+    assert_eq!(item.confidence, Confidence::Inferred);
+    assert_eq!(
+        item.detail.as_deref(),
+        Some("public class User extends Base\nmodel.User")
+    );
+    assert_eq!(
+        (
+            item.range.start.line,
+            item.range.start.character,
+            item.range.end.character
+        ),
+        (1, 26, 30)
+    );
+    let qualified = mapper_hover(mapper, "model.User", "User\"");
+    assert_eq!(qualified.status, Status::Ok);
+    assert_eq!(qualified.items[0].detail, item.detail);
+    assert_eq!(qualified.items[0].confidence, Confidence::Exact);
+}
+
+#[test]
+fn mapper_hover_preserves_ambiguity_and_never_guesses() {
+    let ambiguous = mapper_hover(
+        "package p; interface Mapper { model.User load(); other.User load(long id); }",
+        "User",
+        "User\"",
+    );
+    assert_eq!(ambiguous.status, Status::Partial);
+    let mut details: Vec<_> = ambiguous
+        .items
+        .iter()
+        .map(|i| i.detail.as_deref().unwrap())
+        .collect();
+    details.sort_unstable();
+    assert_eq!(
+        details,
+        [
+            "class User\nother.User",
+            "public class User extends Base\nmodel.User"
+        ]
+    );
+    let id = mapper_hover(
+        "package p; interface Mapper { model.User load(); }",
+        "User",
+        "row\" type",
+    );
+    assert_eq!(
+        id.items[0].detail.as_deref(),
+        Some("resultMap p.Mapper.row")
+    );
+    for mapper in [
+        "package p; interface Mapper { model.User other(); }",
+        "package p; interface Mapper { hidden.User load(); }",
+    ] {
+        for needle in ["User\"", "User from"] {
+            let page = mapper_hover(mapper, "User", needle);
+            assert!(page.items.is_empty(), "{page:?}");
+        }
+    }
+}

@@ -60,7 +60,7 @@ fn navigate(host: Arc<dyn HostServices>, request: &Request)
 | Java | 类、接口、record、枚举、嵌套类型、构造器、字段与方法。显式导入、静态导入、装拆箱、泛型容器和链式调用的静态子集 |
 | H1 | 定义、继承与实现、调用引用、字段类型、方法悬停、文档与工作区符号、路由均为子集 |
 | Maven | 本地模块、父属性、BOM 作用域与 main/test 可见性 |
-| 框架 | Spring 路由、注入候选和配置键，Lombok 访问器、Builder、Slf4j，MyBatis 语句双向定位、片段和属性 |
+| 框架 | Spring 路由、注入候选和配置键，Lombok 访问器、Builder、Slf4j，MyBatis 语句双向定位、片段、属性与 resultMap 类型悬停 |
 | 降级 | 未知操作 unsupported，过期 stale，取消 cancelled，查询预算不足 budgetExceeded，部分静态歧义 partial。标准客户端仅接收 exact 位置 |
 
 H1 仍为草案。Cargo.toml 与 Cargo.lock 锁定 [Core SHA](docs/CORE_REVISION)，默认关闭 Core 的可选功能。兼容 JSON 接口与共享宿主复用 Java 语义实现。依赖版本与许可见[清单](docs/licenses.md)，本项目采用 [MIT](LICENSE)。
@@ -92,6 +92,8 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 ### C2 授权工作区
 
 Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_with_files(session.clone(), files.clone());`，再调用 `p.attach(workspace, serde_json::Value::Null, working_bytes)?`。H1、Hosted 和 Editor 共用此绑定。files 实现 Core WorkspaceFiles，按 URI 严格递增枚举，限制 read 的授权范围，快照过期时 current 返回 false。跨页保持绑定，编辑或撤权后通过 Runtime 同步并重新绑定。普通 new 和 provider 仍只适用于驻留输入。
+
+Mapper XML 的 H1 悬停返回原 XML 标识符的 UTF-16 范围。对 `resultMap` 的短类型名只采用可见 Mapper 方法的返回类型候选，保持 `Partial` 和 `Inferred`，同名候选按限定名区分。未能证明候选时不按文件名猜测。类声明摘要只展示已有事实中的类名、可确认的 public 修饰符、直接父类及限定名。
 
 宿主用同一 Runtime 的 `JavaFacts::analysis()` 建立 Java v11 视图，用 `JavaFacts::mapper_analysis()` 建立已授权非 POM XML 的 java-mybatis v1 视图。两种视图可按 Core 批次一起提交。释放前丢弃输入和视图的外部引用。后台进度分别记录 Java、非 POM XML、其他配置，非 Mapper XML 的空事实也只表示已检查此输入。仅当本批全部成功且确认持久化时才计入持久就绪，不能用释放字节数、内存命中或文件总数推算。草稿不入库。清单查询重验授权，跨文件别名和模块可见性按当前快照计算。POM 和应用配置不属于此 XML 分区。
 
