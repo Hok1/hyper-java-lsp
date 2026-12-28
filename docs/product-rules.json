@@ -156,5 +156,15 @@
     "basis": "Only Java declares nominal argument edges",
     "effect": "Other inputs remain in normal Maven and Mapper routing",
     "boundary": "tests/support/navigation.rs parameterized_navigation"
+  },
+  {
+    "rule": "navigation.method.row-admission",
+    "path": "src/adapter/hosted/shared.rs",
+    "statement": "if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {",
+    "scope": "Unprepared manifest method definition scans",
+    "unit": "encoded row bytes and parser working bytes",
+    "basis": "Existing Core cache capacity hint and 65536 byte parser safety floor. No coverage or response limit.",
+    "effect": "Use Core file facts for widening after a working allowance. Only use SQLite-only probes above finite store capacity with adequate parser allowance. All rows remain eligible.",
+    "boundary": "tests/support/navigation.rs missing_java_reuses_parser_minimum_after_reopen and public Hadoop refreshQueues fallback 52308370361"
   }
 ]
