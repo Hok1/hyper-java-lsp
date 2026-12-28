@@ -142,7 +142,9 @@ impl JavaFacts {
         let mapper_analysis = Analysis {
             provider: "java-mybatis".into(),
             version: 1,
-            config: analysis.config.clone(),
+            // Hosted keys only changed on Java sources. Preserve the existing
+            // Mapper partition, including its user configuration suffix.
+            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
         };
         let mapper_calls = Arc::new(AtomicUsize::new(0));
         let xml_calls = mapper_calls.clone();

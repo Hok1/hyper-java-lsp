@@ -1786,6 +1786,11 @@ fn mapper_is_durable_in_both_directions_and_session_edits_are_private() {
     for cold in [true, false] {
         let rt = disk.open();
         let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        assert_eq!(
+            java.mapper_analysis().config,
+            "java:direct1:tree-sitter-java-0.23.5:null"
+        );
+        assert_ne!(java.analysis().config, java.mapper_analysis().config);
         let s = rt.session("S").unwrap();
         let other = rt.session("B").unwrap();
         let query =
