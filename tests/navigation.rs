@@ -302,3 +302,45 @@ fn mapper_doctype() {
     f["request"]["position"]["character"] = json!(21);
     assert_eq!(p.query(&f["request"])["items"][0]["kind"], "statement");
 }
+#[test]
+fn subtype_argument_definition() {
+    let mut f = fixture();
+    let caller = "package p; class Caller { private Api real; void call() { Impl request = new Impl(); real.refreshQueues(request); } }";
+    f["request"]["position"] = json!({"line":0,"character":91});
+    for (parents, methods, n) in [
+        ("extends Request", "void refreshQueues(Request request);", 1),
+        (
+            "extends Mid",
+            "void refreshQueues(Request request); void refreshQueues(Mid request);",
+            1,
+        ),
+        (
+            "implements Left, Right",
+            "void refreshQueues(Left request); void refreshQueues(Right request);",
+            2,
+        ),
+        ("implements Left", "void refreshQueues(Right request);", 0),
+    ] {
+        f["documents"] = json!({"Caller.java":caller,"Api.java":format!("package p; public interface Api {{ {methods} }}"),"Request.java":"package p; public class Request {}","Impl.java":format!("package p; public class Impl {parents} {{}}")});
+        if parents != "extends Request" {
+            f["documents"]["Types.java"] =
+                json!("package p; class Mid extends Request {} interface Left{} interface Right{}");
+        }
+        let p = create_provider("W1", 7, "file:///fixture/", &f["documents"]).unwrap();
+        let page = p.query(&f["request"]);
+        assert_eq!(page["items"].as_array().unwrap().len(), n, "{page}");
+        if n == 1 {
+            assert_eq!(page["items"][0]["confidence"], "exact", "{page}");
+            assert_eq!(
+                page["items"][0]["range"]["start"]["character"],
+                f["documents"]["Api.java"]
+                    .as_str()
+                    .unwrap()
+                    .rfind("refreshQueues")
+                    .unwrap()
+            );
+        } else {
+            assert_eq!(page["status"], "partial", "{page}");
+        }
+    }
+}
