@@ -50,6 +50,15 @@ impl WorkspaceFiles for Event {
                 "ed1e56bc5940c0780ccaa73340b50da3845720ee8d4d0aa2ef3bd1e60dd06516"
             }
             CALL => "2de4aa6d331df4bfbcd430608eb5f1ba25df14cb7d34511645eb87897018d199",
+            r#"interface Api { void pick(int i); void pick(String s); }"# => {
+                "04e16bd1cd95d3aadb6b041abb63a6ef532064ba48e25058b9a69ef1d00e9952"
+            }
+            r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"# => {
+                "01ddb36f51be428c15ffe7d5634b537ff68fb4122c1f223b8afc910eac72a26d"
+            }
+            r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"# => {
+                "73eb44b7121f788858a40f7cef78ee2ec15c5f9fdd79c52007302360d244e6d8"
+            }
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -599,4 +608,99 @@ fn missing_java_reuses_parser_minimum_after_reopen() {
     assert!(!page.complete && page.items.is_empty());
     assert_eq!(java.parses(), 0);
     assert!(rt.cache_stats().unwrap().hits > 0);
+}
+
+const PARAM: [(&str, &str); 4] = [
+    (
+        API,
+        r#"interface Api { void pick(int i); void pick(String s); }"#,
+    ),
+    (MID, r#"abstract class Mid implements Api {}"#),
+    (
+        Z,
+        r#"class Z extends Mid { public void pick(int i){} public void pick(String s){} }"#,
+    ),
+    (
+        USAGE,
+        r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"#,
+    ),
+];
+#[test]
+fn parameterized_navigation() {
+    let noise = 100;
+    let dir = super::Cache::new();
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let s = rt.session("S").unwrap();
+    let c = Cancellation::default();
+    let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::new();
+    for (uri, body) in PARAM {
+        docs.insert(uri.into(), body.into());
+    }
+    for i in 0..noise {
+        docs.insert(format!("{ROOT}F{i:05}.java"), "// unrelated".into());
+    }
+    let inputs = docs.keys().map(String::as_str).collect::<Vec<_>>();
+    for chunk in inputs.chunks(32) {
+        rt.apply(
+            &chunk
+                .iter()
+                .map(|&uri| Change::Saved {
+                    uri: uri.into(),
+                    text: Arc::from(docs[uri].as_ref()),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let views = chunk
+            .iter()
+            .map(|u| s.view(java.analysis(), u).unwrap())
+            .collect::<Vec<_>>();
+        drop(s.facts_batch_parallel(&views, &c, 2).unwrap());
+        drop(views);
+        rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
+    }
+
+    let host = Arc::new(Event {
+        docs,
+        epoch: 1.into(),
+        calls: 0.into(),
+        visits: 0.into(),
+    });
+    let mut p = java.provider_with_files(s, host.clone());
+    let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+    assert!(p.prepare_navigation("S", &c).unwrap());
+    host.visits.store(0, Relaxed);
+    let before = java.parses();
+    for (op, src, dst) in [
+        ("definition", USAGE, API),
+        ("implementation", API, Z),
+        ("references", API, USAGE),
+    ] {
+        for ordinal in 0..2 {
+            let at = |uri: &str| host.docs[uri].match_indices("pick").nth(ordinal).unwrap().0;
+            let q: Request = serde_json::from_value(serde_json::json!({
+                "contract":"H1","workspaceId":"W","sessionId":"S","requestId":"param",
+                "revision":h.revision(),"operation":op,"document":{"uri":src,"version":1},
+                "position":{"line":0,"character":at(src)},"includeDeclaration":false,"limit":1
+            }))
+            .unwrap();
+            host.calls.store(0, Relaxed);
+            let start = std::time::Instant::now();
+            let page = collect(&p, &h, &q, &c);
+            println!(
+                "PARAM n={noise} op={op} us={} calls={} status={:?}",
+                start.elapsed().as_micros(),
+                host.calls.load(Relaxed),
+                page.status
+            );
+            assert_eq!(page.status, Status::Ok, "{page:?}");
+            assert!(page.complete && page.next_cursor.is_none());
+            assert_eq!(page.items.len(), 1, "{page:?}");
+            assert_eq!(page.items[0].uri, dst);
+            assert_eq!(page.items[0].range.start.character as usize, at(dst));
+        }
+    }
+    assert_eq!(java.parses(), before);
+    assert_eq!(host.visits.load(Relaxed), 0);
 }

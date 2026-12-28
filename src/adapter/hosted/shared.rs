@@ -711,7 +711,7 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
     );
     assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
 }
-// Candidate key family for a direct zero-argument method. Other sources keep
+// Candidate key family for a direct method. Other sources keep
 // the full solver. Authoritative text, member overloads and parents are
 // resolved by the existing Java Provider from the returned candidates.
 #[cfg(all(windows, feature = "persistent"))]

@@ -1,4 +1,4 @@
-//! Conservative selection for direct zero-argument methods. The Java and
+//! Conservative selection for direct methods. The Java and
 //! mapper analyzers have independent write generations in a shared database.
 use super::{
     BTreeMap, Cancellation, Error, Handle, JavaProvider, Lease, Operation, Request, Result,
@@ -104,7 +104,7 @@ impl JavaProvider {
             return Ok(None);
         }
         let unit = shared.selected_unit(h, r, &doc.uri, c, None)?;
-        let Some(m) = method_filter(r, &unit).filter(|x| x.zero_arg) else {
+        let Some(m) = method_filter(r, &unit) else {
             return Ok(None);
         };
         let mut keys = vec!["*".to_owned()];
