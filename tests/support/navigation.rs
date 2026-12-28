@@ -701,6 +701,38 @@ fn parameterized_navigation() {
             assert_eq!(page.items[0].range.start.character as usize, at(dst));
         }
     }
+    let v = hyper_lsp_core::hosted::Hosted::new(&h, "S", &|| 1, Some(&p));
+    let query = v.query(
+        "relations",
+        Document {
+            uri: API.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let page = v.relations(&query, &c);
+    assert!(!page.complete);
+    assert_eq!(page.items.len(), 3, "{page:?}");
+    for offset in host.docs[API]
+        .match_indices("pick")
+        .zip(host.docs[Z].match_indices("pick"))
+    {
+        assert!(
+            page.items.iter().any(
+                |x| x.source.selection.start.character as usize == offset.0.0
+                    && x.target.document.uri == Z
+                    && x.target.selection.start.character as usize == offset.1.0
+            )
+        );
+    }
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(v.relations(&query, &cancelled).status, Status::Cancelled);
+    host.epoch.store(0, Relaxed);
+    let stale = v.relations(&query, &c);
+    assert!(stale.items.is_empty());
+    assert_eq!(stale.status, Status::Stale);
     assert_eq!(java.parses(), before);
     assert_eq!(host.visits.load(Relaxed), 0);
 }
