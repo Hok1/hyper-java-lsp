@@ -1629,25 +1629,30 @@ fn mapper_is_durable_in_both_directions_and_session_edits_are_private() {
         let java = JavaFacts::install(&rt, 1_000_000).unwrap();
         let s = rt.session("S").unwrap();
         let other = rt.session("B").unwrap();
-        let query = |session: Arc<hyper_lsp_core::shared::Session>, id: &str, src: &str| {
-            let p = java.provider_with_files(session, files.clone());
-            let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-            let mut q = request(
-                &h,
-                "definition",
-                0,
-                files.read(src).unwrap().find("run").unwrap() as u32,
-            );
-            q.session_id = id.into();
-            q.document.as_mut().unwrap().uri = src.into();
-            collect(&p, &h, &q, &Cancellation::default())
-        };
+        let query =
+            |session: Arc<hyper_lsp_core::shared::Session>, id: &str, src: &str, version: i64| {
+                let p = java.provider_with_files(session, files.clone());
+                let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+                let mut q = request(
+                    &h,
+                    "definition",
+                    0,
+                    files.read(src).unwrap().find("run").unwrap() as u32,
+                );
+                q.session_id = id.into();
+                q.document = Some(Document {
+                    uri: src.into(),
+                    version,
+                });
+                collect(&p, &h, &q, &Cancellation::default())
+            };
         for (src, dst) in [(API, XML), (XML, API)] {
-            let page = query(s.clone(), "S", src);
+            let page = query(s.clone(), "S", src, 1);
             assert_eq!(page.items.len(), 1, "{page:?}");
             assert_eq!(page.items[0].uri, dst);
             assert_eq!(page.items[0].confidence, Confidence::Exact);
         }
+        assert_eq!(java.mapper_extractions(), usize::from(cold));
         let stats = rt.cache_stats().unwrap();
         eprintln!(
             "MAPPER cold={cold} writes={} hits={}",
@@ -1668,19 +1673,26 @@ fn mapper_is_durable_in_both_directions_and_session_edits_are_private() {
             text: X.replace("run", "ran").into(),
         }])
         .unwrap();
-        assert!(
-            !query(s.clone(), "S", API)
-                .items
-                .iter()
-                .any(|i| i.uri == XML)
-        );
-        assert_eq!(query(other, "B", API).items[0].uri, XML);
+        for (src, dst, version) in [(API, XML, 1), (XML, API, 2)] {
+            let page = query(s.clone(), "S", src, version);
+            assert_eq!(page.status, Status::Ok, "{page:?}");
+            assert!(page.items.iter().all(|i| i.uri != dst), "{page:?}");
+        }
+        assert_eq!(query(other, "B", API, 1).items[0].uri, XML);
         rt.apply(&[Change::Close {
             session: "S".into(),
             uri: XML.into(),
         }])
         .unwrap();
-        assert_eq!(query(s, "S", API).items[0].uri, XML);
+        assert_eq!(query(s.clone(), "S", API, 1).items[0].uri, XML);
         assert_eq!(rt.cache_stats().unwrap().writes, stats.writes);
+        if !cold {
+            let h = s.handle_with_files(files.clone());
+            rt.try_revoke().unwrap();
+            assert!(
+                h.read_with_facts("S", java.mapper_analysis(), XML, &Cancellation::default())
+                    .is_err()
+            );
+        }
     }
 }
