@@ -9,6 +9,7 @@ s=s.replace('if !unit.parents.is_empty() || !unit.base.is_empty(){keys.insert("E
         }
 ''')
 s=s.replace('keys.push("E".into());','')
+s=s.replace('let mut paths=index.candidates(r.revision,c,&keys)?;', 'let paths=index.candidates(r.revision,c,&keys)?;')
 s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
     let mut paths=index.candidates(r.revision,c,&keys)?.into_iter().collect::<std::collections::BTreeSet<_>>();
     if r.operation==Operation::Implementation {
@@ -33,7 +34,7 @@ s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
             todo.sort_unstable();todo.dedup();
         }
     }
-    let paths=paths.into_iter().collect::<Vec<_>>();
+    let mut paths=paths.into_iter().collect::<Vec<_>>();
 ''')
 s=s.replace('keys.insert(format!("R/{}",site.name));','''keys.insert(format!("R/{}",site.name));
             keys.insert(format!("Q/{}/{}",site.name,site.owner));''')
