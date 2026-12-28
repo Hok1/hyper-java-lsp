@@ -180,6 +180,7 @@ pub(super) struct Shared {
     session: Arc<Session>,
     analysis: Analysis,
 }
+pub(super) static TIMES:[AtomicUsize;6]=[const{AtomicUsize::new(0)};6];
 enum Section {
     Routes,
     Unit,
@@ -213,6 +214,7 @@ impl Shared {
     ) -> Result<T> {
         #[cfg(test)]
         let fetch = crate::route_probe::start("core_view_and_facts");
+        let t=std::time::Instant::now(); let k=if matches!(part,Section::Scan){1}else{0};
         let facts = if h.has_manifest() {
             // A bulk symbol scan must not evict the entire interactive working
             // set. Core's one-shot path still validates and consults SQLite.
@@ -258,6 +260,7 @@ impl Shared {
         };
         #[cfg(test)]
         drop(fetch);
+        TIMES[k].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);let t=std::time::Instant::now();
         let bytes = facts.as_slice();
         let header = bytes.first_chunk::<8>().ok_or(Error::Invalid)?;
         let end = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
@@ -272,7 +275,7 @@ impl Shared {
         };
         #[cfg(test)]
         let _timer = crate::route_probe::start("decode");
-        decode(section, bytes.len())
+        let v=decode(section,bytes.len());TIMES[2].fetch_add(t.elapsed().as_nanos() as usize,Ordering::Relaxed);v
     }
     pub(super) fn structure_page(
         &self,
