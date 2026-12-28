@@ -1674,10 +1674,22 @@ fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_con
     let rt = open();
     let java = JavaFacts::install(&rt, 65536).unwrap();
     let s = rt.session("S").unwrap();
-    let query = || {
-        let p = java.provider_with_files(s.clone(), files.clone());
+    let run = |session: Arc<hyper_lsp_core::shared::Session>, id: &str| {
+        let p = java.provider_with_files(session, files.clone());
         let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
-        collect(&p, &h, &request(&h, "implementation", 0, 20), &c)
+        let mut r = request(&h, "implementation", 0, 20);
+        r.session_id = id.into();
+        collect(&p, &h, &r, &c)
+    };
+    let query = || run(s.clone(), "S");
+    let assert_empty = |page: Page| {
+        assert!(
+            page.status == Status::Ok
+                && page.complete
+                && page.items.is_empty()
+                && page.next_cursor.is_none(),
+            "{page:?}"
+        );
     };
     let page = query();
     assert_eq!(page.items.len(), 1, "{page:?}");
@@ -1693,8 +1705,52 @@ fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_con
     );
     assert_eq!(ORIGINAL.len(), CHANGED.len());
     files.1.store(1, Relaxed);
-    let changed = query();
-    assert!(changed.items.is_empty(), "{changed:?}");
+    assert_empty(query());
+    files.1.store(0, Relaxed);
+    let old = s.handle_with_files(files.clone());
+    {
+        let held = old
+            .reserve(16_000_000 - budget.in_use() - ORIGINAL.len())
+            .unwrap();
+        let pair = old
+            .read_cached_facts("S", java.analysis(), IMPL, &c)
+            .unwrap();
+        assert_eq!(&*pair.snapshot.text, ORIGINAL);
+        assert!(pair.facts.is_none());
+        drop((pair, held));
+    }
+    let second = rt.session("B").unwrap();
+    for (id, text) in [
+        ("S", CHANGED),
+        ("B", "class Z implements Api {public void run(){ } }"),
+    ] {
+        rt.apply(&[Change::Edit {
+            session: id.into(),
+            document: Document {
+                uri: IMPL.into(),
+                version: 2,
+            },
+            text: text.into(),
+        }])
+        .unwrap();
+    }
+    assert!(matches!(
+        old.read_cached_facts("S", java.analysis(), IMPL, &c),
+        Err(Error::Stale)
+    ));
+    assert_empty(query());
+    assert_eq!(run(second.clone(), "B").items[0].uri, IMPL);
+    rt.apply(&[Change::Close {
+        session: "S".into(),
+        uri: IMPL.into(),
+    }])
+    .unwrap();
+    assert_eq!(query().items[0].uri, IMPL);
+    rt.apply(&[Change::Close {
+        session: "B".into(),
+        uri: IMPL.into(),
+    }])
+    .unwrap();
     files.1.store(3, Relaxed);
     let unavailable = query();
     assert!(
