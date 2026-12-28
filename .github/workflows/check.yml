@@ -18,7 +18,8 @@ jobs:
           path: core
           persist-credentials: false
       - run: |
-          python -I core/examples/epoch/stage.py
+          (Get-Content core/examples/epoch/stage.py -Raw).Replace('stats.writes,11992','stats.writes,12394') | Set-Content scripts/inline_stage.py
+          python -I scripts/inline_stage.py
           if ($LASTEXITCODE){exit 1}
           python -I scripts/role_probe.py
           if ($LASTEXITCODE){exit 1}

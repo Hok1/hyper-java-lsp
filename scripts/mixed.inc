@@ -141,7 +141,7 @@ fn scale() {
             rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
         }
         assert!(s.handle().list().is_empty());
-        let stats = rt.cache_stats().unwrap();println!("MANAGED limit={} active={} failed={failed}",stats.database_limit,stats.reserved_bytes);assert_eq!(failed,0);println!("MIX cold xml={} java={} writes={}",j.mapper_extractions(),j.parses(),stats.writes);assert_eq!(j.mapper_extractions(),402);assert_eq!(stats.writes,12394);
+        let stats = rt.cache_stats().unwrap();println!("MANAGED limit={} active={} failed={failed}",stats.database_limit,stats.reserved_bytes);assert_eq!(failed,0);println!("MIX cold xml={} java={} writes={}",j.mapper_extractions(),j.parses(),stats.writes);assert_eq!(j.mapper_extractions(),402);assert_eq!(stats.writes,12394);assert_eq!(j.parses(),11992);
         println!(
             "MIX {name} cold failed_files={failed} ms={} parses={} writes={} disk={} peak={} denials={}",
             t.elapsed().as_millis(),
