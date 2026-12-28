@@ -1951,3 +1951,51 @@ fn lost_manifest_rejects_late_tail_and_false_empty_without_source_access() {
         assert_eq!(new.calls.load(SeqCst), 0);
     }
 }
+#[test]
+fn widening_tail_keeps_authorization_without_encoding_unused_sections() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    struct Graph(AtomicBool);
+    impl WorkspaceFiles for Graph {
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            Files.visit(c, f)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                API=> Ok("class Use { Contract api; void call(Impl arg){api.refresh(arg);} }".into()),
+                IMPL if self.0.load(Relaxed)=>Err(Error::Denied),
+                IMPL=>Ok("class Impl extends Parent {} class Parent {} interface Contract { void refresh(Parent p); void refresh(String p); }".into()),
+                _=>Ok("class Noise { int id; }".into())
+            }
+        }
+    }
+    let rt = Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(16_000_000))).unwrap();
+    let java = JavaFacts::install(&rt, 65536).unwrap();
+    let files = Arc::new(Graph(AtomicBool::new(false)));
+    let p = java.provider_with_files(rt.session("S").unwrap(), files.clone());
+    let h = p.attach("W", serde_json::Value::Null, 65536).unwrap();
+    let q = request(
+        &h,
+        "definition",
+        0,
+        files.read(API).unwrap().find("refresh").unwrap() as u32,
+    );
+    let c = Cancellation::default();
+    let result = collect(&p, &h, &q, &c);
+    assert!(
+        result.complete && result.next_cursor.is_none(),
+        "{result:?}"
+    );
+    assert_eq!(result.items[0].uri, IMPL);
+    assert_eq!(result.items[0].confidence, Confidence::Exact);
+    assert_eq!(java.parses(), 516);
+    assert!(
+        java.full_extractions() < java.parses(),
+        "all {} units encoded",
+        java.parses()
+    );
+    files.0.store(true, Relaxed);
+    let denied = collect(&p, &h, &q, &c);
+    assert!(!denied.complete && denied.items.is_empty());
+    c.cancel();
+    assert_eq!(collect(&p, &h, &q, &c).status, Status::Cancelled);
+}
