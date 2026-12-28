@@ -32,6 +32,8 @@ impl Proof {
                 row.types.insert(site.owner.to_string());
             }
         }
+        row.declarations
+            .extend(unit.accessors.keys().map(|(_, key, _)| key.clone()));
         row
     }
 
