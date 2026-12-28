@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 struct Nominal<'a>(HashMap<&'a str, Option<&'a Unit>>);
 fn masked(unit: &Unit, name: &str) -> bool {
-    unit.masked_types
+    unit.conflicting_imports
         .iter()
         .any(|m| m == name.rsplit('.').next().unwrap_or(name))
 }

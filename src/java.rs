@@ -961,8 +961,8 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
             unit.sites[idx].args[pos] = "?".into();
         }
     }
-    unit.masked_types = shadowed.into_iter().map(str::to_owned).collect();
-    unit.masked_types.sort_unstable();
+    unit.conflicting_imports = conflicts.into_iter().map(str::to_owned).collect();
+    unit.conflicting_imports.sort_unstable();
     if !unit.qualified_generic_sites.is_empty() {
         unit.wildcard_scopes = wildcard_scopes.into_iter().map(str::to_owned).collect();
     }

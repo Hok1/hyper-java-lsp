@@ -324,13 +324,13 @@ fn subtype_argument_definition() {
             2,
         ),
         (
-            "extends Child implements Left { <Child> void other(){} } //",
+            "extends Child implements Left",
             "void refreshQueues(Left request); void refreshQueues(Child request);",
             1,
         ),
         ("implements Left", "void refreshQueues(Right request);", 0),
     ] {
-        f["documents"] = json!({"Caller.java":caller,"Api.java":format!("package p; public interface Api {{ {methods} }}"),"Request.java":"package p; public class Request {}","Impl.java":format!("package p; public class Impl {parents} {{}}")});
+        f["documents"] = json!({"Caller.java":caller,"Api.java":format!("package p; public interface Api {{ {methods} }}"),"Request.java":"package p; public class Request {}","Impl.java":format!("package p; public class Impl {parents} {{ <Child> void other(){{}} }}")});
         if parents != "extends Request" {
             f["documents"]["Types.java"] = json!(
                 "package p; class Mid extends Request {} interface Left{} interface Right{} class Child implements Left {}"

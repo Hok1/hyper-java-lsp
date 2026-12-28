@@ -52,7 +52,7 @@ struct Unit {
     // Negative evidence only. An erased argument spelling cannot prove
     // widening if a type variable or conflicting import can mask its name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    masked_types: Vec<String>,
+    conflicting_imports: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     masked_args: Vec<(u32, u32)>,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
