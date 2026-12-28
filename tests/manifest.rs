@@ -1639,6 +1639,7 @@ fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_con
                 IMPL => match self.1.load(Relaxed) {
                     0 => Ok(ORIGINAL.into()),
                     1 => Ok(CHANGED.into()),
+                    3 if self.1.swap(0, Relaxed) == 3 => Err(Error::Unavailable),
                     _ => Err(Error::Denied),
                 },
                 u if u.starts_with("file:///fixture/A0") => Ok(self.0.as_str().into()),
@@ -1694,6 +1695,12 @@ fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_con
     files.1.store(1, Relaxed);
     let changed = query();
     assert!(changed.items.is_empty(), "{changed:?}");
+    files.1.store(3, Relaxed);
+    let unavailable = query();
+    assert!(
+        unavailable.items.is_empty() && !unavailable.complete && unavailable.status != Status::Ok,
+        "{unavailable:?}"
+    );
     files.1.store(2, Relaxed);
     let denied = query();
     assert!(
