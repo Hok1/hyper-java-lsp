@@ -306,6 +306,11 @@ fn saved_source() {
         read()["result"][0]["uri"],
         base.join("Z.java").unwrap().as_str()
     );
+    send(
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":mid_uri,"version":5},"contentChanges":[{"text":"interface Mid {}"}]}}),
+    );
+    send(implementation(24));
+    assert_eq!(read()["result"], json!([]));
     send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":mid_uri}}}));
     send(implementation(23));
     assert_eq!(read()["error"]["code"], -32801);
