@@ -311,7 +311,7 @@ fn subtype_argument_definition() {
         ("extends Request", "void refreshQueues(Request request);", 1),
         (
             "extends Mid",
-            "void refreshQueues(Request request); void refreshQueues(Mid request);",
+            "void refreshQueues(Request request); void refreshQueues(Mid request); <Mid> void other();",
             1,
         ),
         (

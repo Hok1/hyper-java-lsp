@@ -90,8 +90,8 @@ impl WorkspaceFiles for Event {
             "class Concrete extends Child {}" => {
                 "67aac0dc04796f60db408f31595678459458a90203f6aae284ca41afd3247588"
             }
-            "interface Contract { void apply(Parent p); void apply(Child c); }" => {
-                "fb9080fb4b5f0e944f6c7718fcfd59e1f6ddcfbc8f7f9c6a9415f7e1b971da65"
+            "interface Contract { void apply(Parent p); void apply(Child c); <Child> void other(); }" => {
+                "dbf4f9683c17c33cd46aee25a698e5b48b5b10dc3b7554dbda00323f15f139ea"
             }
             "class Client { Contract api; void go(Concrete value){ api.apply(value); } }" => {
                 "def85cb2981278ee544561708da48caff297085fcafa5abb234d2c46c31a6173"
@@ -704,7 +704,8 @@ fn parameterized_navigation() {
     );
     docs.insert(
         format!("{ROOT}Contract.java"),
-        "interface Contract { void apply(Parent p); void apply(Child c); }".into(),
+        "interface Contract { void apply(Parent p); void apply(Child c); <Child> void other(); }"
+            .into(),
     );
     docs.insert(
         format!("{ROOT}Client.java"),
