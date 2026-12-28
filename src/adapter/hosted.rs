@@ -830,6 +830,8 @@ impl HostServices for Attached {
         }
     }
 }
+#[cfg(test)]
+mod coverage;
 mod editor;
 mod views;
 
