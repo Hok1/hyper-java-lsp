@@ -11,4 +11,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo test --locked -j1 --features persistent --test persistent navigation:: -- --nocapture --test-threads=1
+      - run: cargo test --locked -j1 --features persistent --test persistent navigation -- --nocapture --test-threads=1
+
