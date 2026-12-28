@@ -18,6 +18,8 @@ cargo run --release --locked --offline -- --stdio
 
 `index` 输出 Java 文件数，索引只在当前进程存活。CLI 每次从指定根重新构建，根与请求文件须由调用者授权。扫描 Java、XML 及 application 系列 YAML/properties，跳过符号链接、构建和依赖目录；单文件上限 2 MiB，扫描输入合计上限 16 MiB。请勿将不受信任的客户端直接连接到具有任意文件权限的进程。
 
+独立 stdio 初始化仍沿用上述扫描规则。对已跟踪文件，didSave 按 64 KiB 块读回磁盘并重新打开核对，不再按 2 MiB 截断或跳过。块大小只限制读缓冲，解析仍需完整 UTF-8 快照和语法树。Tree-sitter 使用 32 位字节偏移。未改变 JSON-RPC 的 4 MiB 输入帧限制。Windows 读取前验证已打开句柄的规范路径。若保存内容不可读、已变化或不是 UTF-8，旧文件可能参与跨文件继承推断；在收到该文件完整保存或有效草稿之前，此独立 stdio 会话的导航返回 ContentModified（-32801）。关闭草稿不会解除失败基线的保护。此规则不影响编辑器保存操作或嵌入式 H1。
+
 ### 可复制的查询（PowerShell 7）
 
 ~~~powershell

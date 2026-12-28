@@ -35,17 +35,10 @@ fn write_locations(
     request: &Value,
     id: &Value,
     out: &mut impl Write,
-    invalid: &std::collections::HashSet<String>,
-) -> io::Result<bool> {
-    if request["document"]["uri"]
-        .as_str()
-        .is_some_and(|u| invalid.contains(u))
-    {
-        return Ok(false);
-    }
+) -> io::Result<()> {
     let prefix = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":["#);
     let mut chunk = Vec::new();
-    let mut walk = |mut send: Option<&mut dyn Write>| -> io::Result<Option<(usize, bool)>> {
+    let mut walk = |mut send: Option<&mut dyn Write>| -> io::Result<(usize, bool)> {
         let mut req = request.clone();
         let mut first = true;
         let mut length = 0usize;
@@ -54,10 +47,6 @@ fn write_locations(
             let page = p.query(&req);
             chunk.clear();
             for item in page["items"].as_array().ok_or(io::ErrorKind::InvalidData)? {
-                // Validate every page during the first walk, before writing a header.
-                if item["uri"].as_str().is_some_and(|u| invalid.contains(u)) {
-                    return Ok(None);
-                }
                 if item["confidence"] != "exact" {
                     continue;
                 }
@@ -83,21 +72,47 @@ fn write_locations(
             paged = true;
             req["cursor"] = page["nextCursor"].clone();
         }
-        Ok(Some((length, paged)))
+        Ok((length, paged))
     };
-    let Some((bytes, paged)) = walk(None)? else {
-        return Ok(false);
-    };
+    let (bytes, paged) = walk(None)?;
     let length = bytes + prefix.len() + 2;
     write!(out, "Content-Length: {length}\r\n\r\n{prefix}")?;
     if paged {
-        walk(Some(out))?.ok_or(io::ErrorKind::InvalidData)?;
+        walk(Some(out))?;
     } else {
         out.write_all(&chunk)?;
     }
     out.write_all(b"]}")?;
-    out.flush()?;
-    Ok(true)
+    out.flush()
+}
+
+// Re-check the opened object before reading. A path-only check can race
+// with an ancestor being replaced by a junction.
+#[cfg(windows)]
+fn opened_as(file: &std::fs::File, expected: &Path) -> bool {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            handle: *mut std::ffi::c_void,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut name = vec![0u16; expected.as_os_str().encode_wide().count() + 1];
+    let Ok(size) = u32::try_from(name.len()) else {
+        return false;
+    };
+    // SAFETY: file owns a live handle. The UTF-16 destination contains
+    // exactly size writable code units, including space for the terminator.
+    let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), size, 0) };
+    n > 0
+        && n < size
+        && expected
+            .as_os_str()
+            .encode_wide()
+            .eq(name[..n as usize].iter().copied())
 }
 
 // didSave is a notification, not an authorized source payload. Read a complete
@@ -116,6 +131,10 @@ fn saved_text(root: &Path, uri: &str) -> Option<String> {
             return None;
         }
         let f = std::fs::File::open(&real).ok()?;
+        #[cfg(windows)]
+        if !opened_as(&f, &real) {
+            return None;
+        }
         (f.metadata().ok()?.is_file() && authorized()? == real).then_some(f)
     };
     let mut file = open()?;
@@ -235,14 +254,19 @@ pub fn serve() -> Result<(), String> {
                 "document":{"uri":uri,"version":versions.get(uri.as_str().unwrap_or_default()).copied().unwrap_or(1)},
                 "position":params["position"],"includeDeclaration":params["context"]["includeDeclaration"]==true
                 });
-                if id.is_null()
-                    || write_locations(p, &request, id, &mut out, &invalid).map_err(|_| "stdout")?
-                {
+                // The standalone engine resolves through intermediate files.
+                // A missing base can affect even queries whose endpoints differ.
+                // Only an accepted overlay may stand in for that failed base.
+                if invalid.iter().any(|u| !versions.contains_key(u)) {
+                    reply["error"] =
+                        json!({"code":-32801,"message":"Saved source unavailable or changed"});
+                    Value::Null
+                } else {
+                    if !id.is_null() {
+                        write_locations(p, &request, id, &mut out).map_err(|_| "stdout")?;
+                    }
                     continue;
                 }
-                reply["error"] =
-                    json!({"code":-32801,"message":"Saved source unavailable or changed"});
-                Value::Null
             }
             _ => {
                 reply["error"] = json!({"code":-32601,"message":"Method not found"});
