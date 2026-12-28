@@ -1,7 +1,7 @@
 name: Disposable Java method projection and full provider comparison
 on:
   push:
-    branches: [bench/java-inline-role]
+    branches: [bench/java-inline-frontier]
 permissions:
   contents: read
 jobs:
@@ -55,7 +55,7 @@ jobs:
           if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
           $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
           $failures=0
-          foreach ($variant in 'split','four','holes') {
+          foreach ($variant in 'four','reach','holes') {
             $side='hadoop'
             $env:PAIR=$variant
             $env:CASE=$side
@@ -72,12 +72,12 @@ jobs:
             }
             $p.WaitForExit()
             Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
-            Get-Content "$variant.log" | Select-String -NoEmphasis '^(MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES )'
+            Get-Content "$variant.log" | Select-String -NoEmphasis '^(MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES |PROBES )'
             if ($p.ExitCode){Get-Content "$variant.log" -Tail 12;throw "provider failure"}
             $rows=@(Get-Content "$variant.log" | Where-Object {$_ -match '^ENDPOINT '})
             $rows | ForEach-Object {Write-Output $_}
             if ($rows.Length -ne 459){throw 'incomplete'}
-            if($variant -eq 'split'){$control=$rows -join "`n"}elseif(($rows -join "`n") -cne $control){throw 'endpoint mismatch'}
+            if($variant -eq 'four'){$control=$rows -join "`n"}elseif(($rows -join "`n") -cne $control){throw 'endpoint mismatch'}
             Write-Output "SIEVE $variant 459 endpoints equal"
           }
 

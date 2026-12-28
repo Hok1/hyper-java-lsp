@@ -15,11 +15,12 @@ s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
     if r.operation==Operation::Implementation {
         // No projection for a file is never evidence that its edges are absent.
         // Expand every wildcard Java URI as well as every parent-key hit.
+        if std::env::var("PAIR").unwrap()=="four" {
         let mut todo=vec![format!("P/{}",m.owner)];
-        let mut expanded=std::collections::BTreeSet::new();
+        let mut probes=0;let mut expanded=std::collections::BTreeSet::new();
         let mut scan=paths.iter().filter(|uri|uri.ends_with(".java")).cloned().collect::<Vec<_>>();
         loop {
-            scan.extend(index.candidates(r.revision,c,&todo)?);
+            probes+=todo.len();scan.extend(index.candidates(r.revision,c,&todo)?);
             todo.clear();
             for uri in scan.drain(..) {
                 if c.cancelled(){return Err(Error::Cancelled);}
@@ -33,6 +34,45 @@ s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
             if todo.is_empty(){break}
             todo.sort_unstable();todo.dedup();
         }
+        println!("PROBES broad_keys={probes} files={}",expanded.len());
+        }else{
+        let mut frontier=vec![m.owner.to_string()];
+        let mut known=std::collections::BTreeSet::from([m.owner.to_string()]);
+        let mut expanded=std::collections::BTreeSet::new();
+        let mut edges=std::collections::BTreeMap::<String,Vec<String>>::new();
+        let mut scan=paths.iter().filter(|uri|uri.ends_with(".java")).cloned().collect::<Vec<_>>();
+        let mut probes=0;
+        while !frontier.is_empty() {
+            let todo=frontier.iter().map(|n|format!("P/{n}")).collect::<Vec<_>>();
+            probes+=todo.len();
+            scan.extend(index.candidates(r.revision,c,&todo)?);
+            for uri in scan.drain(..) {
+                if c.cancelled(){return Err(Error::Cancelled);}
+                if !expanded.insert(uri.clone()){continue}
+                let row=shared.scan_unit(h,&r.session_id,&uri,c)?;
+                paths.insert(uri);
+                for (child,parents) in &row.parents{
+                    for parent in parents{
+                        edges.entry(parent.clone()).or_default().push(child.clone());
+                    }
+                }
+                for (child,parent) in &row.base{
+                    edges.entry(parent.clone()).or_default().push(child.clone());
+                }
+            }
+            // Every uncovered file was included in the initial wildcard set.
+            // Later hits can include intermediate classes unrelated to the
+            // current owner. Retain edges, but only query reachable parents.
+            let mut next=Vec::new();
+            for parent in frontier {
+                for child in edges.remove(&parent).unwrap_or_default(){
+                    if known.insert(child.clone()){next.push(child)}
+                }
+            }
+            frontier=next;
+        }
+        println!("PROBES owner_keys={probes} files={}",expanded.len());
+    }
     }
     let mut paths=paths.into_iter().collect::<Vec<_>>();
 ''')
@@ -108,5 +148,5 @@ s=s.replace(' || text.contains("<mapper") || text.contains(":mapper") {',' {')
 assert 'P/{child}' in s and 'shared::inline_keys' in s
 p.write_text(s,encoding="utf8")
 p=Path("scripts/mixed.inc")
-s=p.read_text().replace('"four"=>4','"four"|"holes"|"split"=>4').replace('JavaFacts::install(&rt, 4_000_000)','JavaFacts::install_configured(&rt, 4_000_000,"direct-test-1")')
+s=p.read_text().replace('"four"=>4','"four"|"holes"|"reach"|"split"=>4').replace('JavaFacts::install(&rt, 4_000_000)','JavaFacts::install_configured(&rt, 4_000_000,"direct-test-1")')
 p.write_text(s)
