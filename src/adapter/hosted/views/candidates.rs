@@ -120,7 +120,7 @@ impl JavaProvider {
         // reverse inheritance before following signature types and ancestors.
         for down in [true, false] {
             if !down {
-                keys = std::mem::take(&mut types);
+                keys.append(&mut types);
             }
             let mut fresh = vec![&first];
             loop {
@@ -134,10 +134,11 @@ impl JavaProvider {
                         f.dependencies(&mut keys);
                     }
                 }
-                let query = std::mem::take(&mut keys)
+                let query = keys
                     .into_iter()
                     .filter(|k| seen.insert(k.clone()))
                     .collect::<Vec<_>>();
+                keys = BTreeSet::new();
                 if query.is_empty() {
                     break;
                 }
@@ -145,7 +146,7 @@ impl JavaProvider {
                     return Ok(None);
                 }
                 let mut new = Vec::new();
-                for uri in std::mem::take(&mut pending) {
+                while let Some(uri) = pending.pop_first() {
                     if &uri == origin || files.contains_key(&uri) {
                         continue;
                     }
