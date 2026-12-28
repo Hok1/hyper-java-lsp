@@ -162,6 +162,21 @@ fn calibrated_replacement() {
             }
             _ => vec![Z],
         };
+        let before_index = java.parses();
+        if matches!(event, "same_length" | "restore" | "rename" | "add") {
+            let uri = if event == "rename" { Y } else { Z };
+            rt.apply(&[Change::Saved {
+                uri: uri.to_owned(),
+                text: Arc::from(docs[uri].as_ref()),
+            }])
+            .unwrap();
+            drop(
+                s.facts_batch(&[s.view(java.analysis(), uri).unwrap()], &c)
+                    .unwrap(),
+            );
+            rt.release_saved(&s, s.revision(), &[uri], &c).unwrap();
+            assert_eq!(java.parses() - before_index, 1);
+        }
         let host = Arc::new(Event {
             docs: docs.clone(),
             epoch: (step + 1).into(),
@@ -173,6 +188,10 @@ fn calibrated_replacement() {
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
         assert!(p.calibrate(id, &c).unwrap());
+        println!(
+            "EVENT delta={event} indexed={}",
+            java.parses() - before_index
+        );
         let calibration = host.calls.swap(0, Relaxed);
         host.visits.store(0, Relaxed);
         let mut q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":1})).unwrap();
@@ -322,6 +341,7 @@ fn inline_two_sessions() {
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
         assert!(p.calibrate(id, &c).unwrap());
+        assert_eq!(host.visits.swap(0, Relaxed), 1);
         let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
         (p, h, q)
     };
