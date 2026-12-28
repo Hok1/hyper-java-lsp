@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // Never erase generic arguments or infer a type from its simple name.
 #[derive(Default)]
 struct Nominal<'a>(HashMap<&'a str, Option<&'a Unit>>);
+fn masked(unit: &Unit, name: &str) -> bool {
+    unit.masked_types
+        .iter()
+        .any(|m| m == name.rsplit('.').next().unwrap_or(name))
+}
 impl Nominal<'_> {
     fn narrower(&self, sub: &str, sup: &str) -> bool {
         if sub == sup {
@@ -24,12 +29,18 @@ impl Nominal<'_> {
             if name == sup {
                 return true;
             }
-            todo.extend(unit.base.get(name).map(String::as_str));
+            todo.extend(
+                unit.base
+                    .get(name)
+                    .filter(|n| !masked(unit, n))
+                    .map(String::as_str),
+            );
             todo.extend(
                 unit.parents
                     .get(name)
                     .into_iter()
                     .flatten()
+                    .filter(|n| !masked(unit, n))
                     .map(String::as_str),
             );
         }
@@ -43,11 +54,16 @@ impl Nominal<'_> {
                 .zip(&formal.args)
                 .all(|(a, b)| self.narrower(a, b))
     }
-    fn accepts(&self, m: &Site, call: &Site, rows: &[Site]) -> bool {
+    fn accepts(&self, m: &Site, call: &Site, unit: &Unit) -> bool {
+        let rows = &unit.sites;
         if m.accepts(call, rows) {
             return true;
         }
-        if self.0.is_empty() || m.kind != "method" || !self.applicable(call, m) {
+        if self.0.is_empty()
+            || m.args.iter().any(|n| masked(unit, n))
+            || m.kind != "method"
+            || !self.applicable(call, m)
+        {
             return false;
         }
         !rows.iter().any(|other| {
@@ -56,6 +72,7 @@ impl Nominal<'_> {
                 && other.name == m.name
                 && other.owner == m.owner
                 && other.args != m.args
+                && !other.args.iter().any(|n| masked(unit, n))
                 && self.applicable(call, other)
                 && self.applicable(other, m)
                 && !self.applicable(m, other)
@@ -869,7 +886,7 @@ impl Provider {
                 && hit.call
                 && hit.kind == "method"
                 && !hit.args.is_empty()
-                && !hit.args.iter().any(|a| a == "?")
+                && !hit.args.iter().any(|a| a == "?" || masked(source, a))
             {
                 for (uri, u) in visible() {
                     if cancel() {
@@ -1205,7 +1222,7 @@ impl Provider {
                             && (from_xml
                                 || to_xml
                                 || if hit.call && !x.call {
-                                    nominal.accepts(x, hit, &f.sites)
+                                    nominal.accepts(x, hit, f)
                                 } else if x.call && !hit.call {
                                     hit.accepts(x, &source.sites)
                                 } else {

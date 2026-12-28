@@ -66,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:direct2:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct3:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();

@@ -522,6 +522,9 @@ fn project_method(
             target.sites.push(site);
         }
     }
+    if widening {
+        target.masked_types = unit.masked_types;
+    }
     if widening || op == Operation::Implementation {
         target.parents = unit.parents;
         target.base = unit.base;

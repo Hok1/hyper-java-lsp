@@ -139,4 +139,4 @@ let handle = provider.attach(workspace, serde_json::Value::Null, working_bytes)?
 
 直接方法（包括带参重载，引用从声明发起）的定义、实现、引用可使用候选。两类凭据分别核验，未证明的文件和草稿始终保留，所有命中仍需按现有解析器确认。其余请求继续完整求解。准备时两类范围分别遍历清单，热查询无需重建范围。运行 `cargo test --locked --features persistent --test persistent navigation::` 验证。
 
-Hosted 关系查询沿用同一份准备凭据。Java 提取配置从 `direct1` 切换到 `direct2`，旧分区不能证明新键覆盖，首次索引需重建 Java 分区，v11 载荷和 Mapper 配置不变。按类型名取出可能的子类，再补齐祖先、签名、边界和同名遮蔽证据。简单名仅用于选文件，仍由原关系求解器核对完整类型并报告 Partial。未准备时完整遍历，凭据失效返回 Stale。
+Hosted 关系查询沿用同一份准备凭据。Java 提取配置切换到 `direct3`（记录类型参数与导入遮蔽，防止错误的子类型匹配），旧分区不能证明新键覆盖，首次索引需重建 Java 分区，v11 载荷和 Mapper 配置不变。按类型名取出可能的子类，再补齐祖先、签名、边界和同名遮蔽证据。简单名仅用于选文件，仍由原关系求解器核对完整类型并报告 Partial。未准备时完整遍历，凭据失效返回 Stale。

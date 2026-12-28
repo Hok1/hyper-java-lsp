@@ -49,6 +49,10 @@ struct Unit {
     self_calls: Vec<usize>,
     inheritable: Vec<usize>,
     syntax_gap: bool,
+    // Negative evidence only. An erased argument spelling cannot prove
+    // widening if a type variable or conflicting import can mask its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    masked_types: Vec<String>,
     competing_imports: std::collections::BTreeMap<usize, Vec<String>>,
     uses: std::collections::BTreeMap<String, Vec<Span>>,
     builders: Vec<String>,

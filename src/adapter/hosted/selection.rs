@@ -168,7 +168,7 @@ impl JavaProvider {
                 if !select(&[format!("O/{name}"), "*".into()], &mut selected)? {
                     return Ok(None);
                 }
-                for uri in selected {
+                for uri in selected.into_iter().filter(|u| u.ends_with(".java")) {
                     if !scanned.insert(uri.clone()) {
                         continue;
                     }
