@@ -532,7 +532,7 @@ fn project_method(
         }
     }
     if widening {
-        target.masked_types = unit.masked_types;
+        target.conflicting_imports = unit.conflicting_imports;
         target.masked_args = unit.masked_args;
     }
     if widening || op == Operation::Implementation {

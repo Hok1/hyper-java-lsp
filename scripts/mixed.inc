@@ -94,17 +94,116 @@ fn scale() {
         c: Cancellation::default(),
     });
 
+    let (budget,rt,java)=if mode=="ready"{
+    let db = std::env::current_dir().unwrap().join(format!(
+        "target/managed-probe-{}",
+        std::env::var("PAIR").unwrap()
+    ));
+    std::fs::create_dir(&db).unwrap();
+    let c = Cancellation::default();
+    let started = Instant::now();
+    let mode = std::env::var("PAIR").unwrap();
+    let before = files.reads.load(Relaxed);
+    let open = || {
+        let budget = Arc::new(Budget::new(100_000_000));
+        let rt = Runtime::open_managed(
+            "W",
+            "file:///fixture/",
+            budget.clone(),
+            &db,
+            3 * 1024 * 1024 * 1024,
+        )
+        .unwrap();
+        let j = JavaFacts::install(&rt, 4_000_000).unwrap();
+        (budget, rt, j)
+    };
+    {
+        let t = Instant::now();
+        let (budget, rt, j) = open();
+        let s = rt.session("S").unwrap();
+        let inputs = files.paths.keys().map(String::as_str).collect::<Vec<_>>();
+        let mut failed = 0;
+        for chunk in inputs.chunks(32) {
+            let changes = chunk
+                .iter()
+                .map(|&u| Change::Saved {
+                    uri: u.into(),
+                    text: {
+                        let src = files.read(u).unwrap();
+                        files
+                            .hashes
+                            .lock()
+                            .unwrap()
+                            .insert(u.to_owned(), digest::digest(src.as_bytes()).unwrap());
+                        src
+                    },
+                })
+                .collect::<Vec<_>>();
+            rt.apply(&changes).unwrap();
+            drop(changes);
+            let views = chunk
+                .iter()
+                .filter(|u| {
+                    u.ends_with(".java") || (u.ends_with(".xml") && !u.ends_with("/pom.xml"))
+                })
+                .map(|u| {
+                    s.view(
+                        if u.ends_with(".java") {
+                            j.analysis()
+                        } else {
+                            j.mapper_analysis()
+                        },
+                        u,
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            if !views.is_empty() {
+                if let Err(e) = s.facts_batch_parallel(&views, &c, 4) {
+                    if failed == 0 {
+                        println!(
+                            "MIX {name} durable batch denied {e:?} at parse {}",
+                            j.parses()
+                        );
+                    }
+                    failed += views.len();
+                }
+            }
+            drop(views);
+            rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
+        }
+        assert!(s.handle().list().is_empty());
+        let stats = rt.cache_stats().unwrap();
+        println!(
+            "MANAGED limit={} active={} failed={failed}",
+            stats.database_limit, stats.reserved_bytes
+        );
+        assert_eq!(failed, 0);
+        println!(
+            "MIX cold xml={} java={} writes={}",
+            j.mapper_extractions(),
+            j.parses(),
+            stats.writes
+        );
+        assert_eq!(stats.writes,11992);
+    }
+    open()
+    }else{
     let budget=Arc::new(Budget::new(100_000_000));
     let rt=Runtime::new("W","file:///fixture/",budget.clone()).unwrap();
     let java=JavaFacts::install(&rt,4_000_000).unwrap();
-    let p=java.provider_with_files(rt.session("S").unwrap(),files.clone());
+    (budget,rt,java)};
+    let mut p=java.provider_with_files(rt.session("S").unwrap(),files.clone());
     let h=p.attach("W",serde_json::Value::Null,4_000_000).unwrap();
+    if mode=="ready"{assert!(p.prepare_navigation("S",&Cancellation::default()).unwrap());}
+    files.reads.store(0,Relaxed);
     for id in ["first","repeat"]{
         let snap=h.read("S",&uri).unwrap();
         let r:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":id,"operation":"definition","revision":snap.revision,"document":{"uri":uri,"version":snap.version},"position":{"line":161,"character":45},"limit":50})).unwrap();
         let before=java.parses();let now=Instant::now();
         let page=collect(&p,&h,&r,&Cancellation::default());
         println!("MIX {mode} {id} files={} ms={} reads={} parses={} held={} {page:?}",files.paths.len(),now.elapsed().as_millis(),files.reads.swap(0,Relaxed),java.parses()-before,budget.in_use());
+        if mode=="ready"{assert_eq!(java.parses(),0); }
         assert_eq!(page.items.len(),1);
         let item=&page.items[0];
         assert!(item.uri.ends_with("/ResourceManagerAdministrationProtocol.java")&&item.range.start.line==78&&item.confidence==Confidence::Exact);

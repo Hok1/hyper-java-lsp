@@ -49,7 +49,7 @@ jobs:
           if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
           $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
           $failures=0
-          foreach ($variant in 'five','full') {
+          foreach ($variant in 'five','ready','full') {
             $side='hadoop'
             $env:PAIR=$variant
             $env:CASE=$side
