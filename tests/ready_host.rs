@@ -209,6 +209,41 @@ fn inline_two_sessions() {
         XL.into(),
         r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
     );
+    const A: &str = "file:///fixture/src/main/java/p/A.java";
+    const B: &str = "file:///fixture/src/main/java/p/B.java";
+    const ALIAS: &str = "file:///fixture/Alias.xml";
+    for (path, source) in [
+        (
+            A,
+            "package p; public class A { public static void act(){} }",
+        ),
+        (
+            B,
+            "package p; public class B { public static void act(){} }",
+        ),
+        (
+            "file:///fixture/src/test/java/q/Usage.java",
+            "package q; import static p.A.act; import static p.B.act; class Usage { void go(){act();} }",
+        ),
+        (
+            ALIAS,
+            r#"<mapper namespace="p.Mapper"><resultMap id="row" type="User"><result property="userName" column="user_name"/></resultMap><select id="load" resultMap="row"/></mapper>"#,
+        ),
+        (
+            "file:///fixture/Mapper.java",
+            "package p; import model.User; public interface Mapper { User load(Long id); }",
+        ),
+        (
+            "file:///fixture/User.java",
+            "package model; public class User { public String userName; }",
+        ),
+        (
+            "file:///fixture/Fake.java",
+            "package fake; public class User { public String userName; }",
+        ),
+    ] {
+        docs.insert(path.into(), source.into());
+    }
     let paths = docs.keys().map(String::as_str).collect::<Vec<_>>();
     rt.apply(
         &docs
@@ -224,7 +259,7 @@ fn inline_two_sessions() {
         .iter()
         .map(|&u| {
             s.view(
-                if u == XL {
+                if u.ends_with(".xml") {
                     java.mapper_analysis()
                 } else {
                     java.analysis()
@@ -290,6 +325,27 @@ fn inline_two_sessions() {
     let mut mapper = q.clone();
     mapper.operation = Operation::Definition;
     assert_eq!(collect(&p, &h, &mapper, &c).items[0].uri, XL);
+    for uri in [A, B] {
+        let mut r = q.clone();
+        r.operation = Operation::References;
+        r.document.as_mut().unwrap().uri = uri.into();
+        r.position.as_mut().unwrap().character = host.docs[uri].find("act()").unwrap() as u32;
+        let res = collect(&p, &h, &r, &c);
+        assert_eq!(res.status, Status::Partial, "{res:?}");
+        assert!(!res.complete && res.reason.is_some() && res.items.is_empty());
+    }
+    assert_eq!(host.visits.load(Relaxed), 0);
+    let mut xml = mapper.clone();
+    xml.document.as_mut().unwrap().uri = ALIAS.into();
+    xml.position.as_mut().unwrap().character = host.docs[ALIAS].find("userName").unwrap() as u32;
+    let res = collect(&p, &h, &xml, &c);
+    assert_eq!(res.status, Status::Partial, "{res:?}");
+    assert!(!res.complete && res.items.len() == 1);
+    assert_eq!(res.items[0].uri, "file:///fixture/User.java");
+    assert_eq!(res.items[0].confidence, Confidence::Inferred);
+    let fallback = host.visits.swap(0, Relaxed);
+    assert!(fallback > 0);
+    println!("ALIAS competing_static=2 partial mapper_alias=inferred fallback_visits={fallback}");
     let old = Delivery::begin(&h, &q, &c);
     let prior = collect(&p, &h, &q, &c);
     assert_eq!(prior.items.len(), 2);
