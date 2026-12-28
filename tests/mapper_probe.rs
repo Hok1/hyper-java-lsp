@@ -99,6 +99,7 @@ fn ruoyi_mapper_bound_files() {
                     })
                     .collect::<Vec<_>>();
                 rt.apply(&changes).unwrap();
+                drop(changes);
                 let views = chunk
                     .iter()
                     .map(|u| {
