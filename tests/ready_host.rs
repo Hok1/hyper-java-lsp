@@ -187,7 +187,7 @@ fn calibrated_replacement() {
         let session = if id == "S" { s.clone() } else { b.clone() };
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-        assert!(p.calibrate(id, &c).unwrap());
+        assert!(p.prepare_navigation(id, &c).unwrap());
         println!(
             "EVENT delta={event} indexed={}",
             java.parses() - before_index
@@ -340,7 +340,7 @@ fn inline_two_sessions() {
     let attach = |session: Arc<hyper_lsp_core::shared::Session>, id: &str| {
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-        assert!(p.calibrate(id, &c).unwrap());
+        assert!(p.prepare_navigation(id, &c).unwrap());
         assert_eq!(host.visits.swap(0, Relaxed), 2);
         let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
         (p, h, q)
@@ -451,7 +451,7 @@ fn independent_producer_fences() {
     });
     let mut p = java.provider_with_files(s.clone(), host.clone());
     let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-    assert!(p.calibrate("S", &c).unwrap());
+    assert!(p.prepare_navigation("S", &c).unwrap());
     let bind = |spec| {
         h.prepare_candidates("S", spec, &c)
             .unwrap()
@@ -488,7 +488,7 @@ fn independent_producer_fences() {
     h.file_facts("S", j, NEW_JAVA, &c).unwrap();
     assert_eq!(verify(&xml, x), Ok(false));
     assert_eq!(verify(&js, j), Err(Error::Stale));
-    assert!(p.calibrate("S", &c).unwrap());
+    assert!(p.prepare_navigation("S", &c).unwrap());
     let current = collect(&p, &h, &q, &c);
     assert_eq!(current.items.len(), 1, "{current:?}");
     assert_eq!(current.items[0].uri, XL);

@@ -60,7 +60,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -89,9 +89,8 @@ impl JavaFacts {
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
-            if out.wants_candidate_keys()
-                && !(std::env::var("PAIR").as_deref() == Ok("holes") && uri.contains("Clock"))
-            {
+            #[cfg(all(windows, feature = "persistent"))]
+            if out.wants_candidate_keys() {
                 out.candidate_keys(&inline_keys(&unit)?)?;
             }
             if c.cancelled() {
@@ -153,9 +152,8 @@ impl JavaFacts {
             let _work = out.scratch(working_bytes)?;
             xml_calls.fetch_add(1, Ordering::Relaxed);
             let row = crate::mybatis::MapperFacts::extract(text);
-            if out.wants_candidate_keys()
-                && !(std::env::var("PAIR").as_deref() == Ok("holes") && uri.contains("core"))
-            {
+            #[cfg(all(windows, feature = "persistent"))]
+            if out.wants_candidate_keys() {
                 if text.contains("<mapper") || text.contains(":mapper") {
                     out.candidate_keys(&["*".into()])?;
                 } else {
@@ -246,6 +244,7 @@ enum Section {
     Declarations,
 }
 impl Shared {
+    #[cfg(all(windows, feature = "persistent"))]
     pub(super) fn mapper_spec(&self) -> &Analysis {
         &self.mapper_analysis
     }
@@ -648,10 +647,11 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
     );
     assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
 }
-// Test-only key family for a direct zero-argument method. Other sources keep
+// Candidate key family for a direct zero-argument method. Other sources keep
 // the full solver. Authoritative text, member overloads and parents are
 // resolved by the existing Java Provider from the returned candidates.
-pub(super) fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
+#[cfg(all(windows, feature = "persistent"))]
+fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
     if unit.syntax_gap {
         return Ok(vec!["*".into()]);
     }

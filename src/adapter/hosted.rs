@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tree_sitter::Parser;
 
+#[cfg(all(windows, feature = "persistent"))]
+mod selection;
 mod shared;
 pub use shared::JavaFacts;
 
@@ -23,8 +25,8 @@ fn status(e: Error) -> Status {
     }
 }
 pub struct JavaProvider {
-    covered: Option<CandidateScope>,
-    mapper_scope: Option<BTreeMap<String, Lease>>,
+    #[cfg(all(windows, feature = "persistent"))]
+    covered: Option<selection::Prepared>,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -35,8 +37,8 @@ impl JavaProvider {
         Self {
             workspace: workspace.into(),
             shared: None,
+            #[cfg(all(windows, feature = "persistent"))]
             covered: None,
-            mapper_scope: None,
             host,
             handles: Mutex::default(),
         }
@@ -149,14 +151,18 @@ impl JavaProvider {
         let mut inputs = BTreeMap::new();
         #[cfg(test)]
         let input_timer = crate::route_probe::start("inputs");
+        #[cfg(all(windows, feature = "persistent"))]
+        let selected = self.query_keys(h, r, c)?;
+        #[cfg(not(all(windows, feature = "persistent")))]
+        let selected: Option<Vec<String>> = None;
+        #[cfg(all(windows, feature = "persistent"))]
+        let used_proof = selected.is_some();
         let (uris, manifest) = if local {
             (Vec::new(), h.has_manifest())
+        } else if let Some(paths) = selected {
+            (paths, true)
         } else {
-            if let Some(paths) = self.query_keys(h, r, c)? {
-                (paths, true)
-            } else {
-                inventory(h, &r.session_id, r.revision, c)?
-            }
+            inventory(h, &r.session_id, r.revision, c)?
         };
         let mut paths: std::collections::BTreeSet<_> = uris.into_iter().collect();
         // Preserve the attachment's serial working allowance. Only the legacy
@@ -419,6 +425,10 @@ impl JavaProvider {
         }
         if runtime.edits.lock().map_err(|_| Error::Unavailable)?.epoch != epoch {
             return Err(Error::Stale);
+        }
+        #[cfg(all(windows, feature = "persistent"))]
+        if used_proof {
+            self.check_navigation(h, r, c)?;
         }
         Ok(value)
     }
@@ -710,6 +720,28 @@ impl Attached {
     }
 }
 impl HostServices for Attached {
+    #[cfg(all(windows, feature = "persistent"))]
+    fn prepare_candidates(
+        &self,
+        id: &str,
+        analysis: &hyper_lsp_core::shared::Analysis,
+        c: &Cancellation,
+    ) -> Result<Option<hyper_lsp_core::shared::CandidateScope>> {
+        self.active()?;
+        self.host.prepare_candidates(id, analysis, c)
+    }
+    #[cfg(all(windows, feature = "persistent"))]
+    fn visit_candidates(
+        &self,
+        scope: &hyper_lsp_core::shared::CandidateScope,
+        q: hyper_lsp_core::shared::CandidateQuery<'_>,
+        c: &Cancellation,
+        visit: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
+        self.active()?;
+        self.host.visit_candidates(scope, q, c, visit)
+    }
+
     fn has_manifest(&self) -> bool {
         self.host.has_manifest()
     }
@@ -958,165 +990,5 @@ mod projection_tests {
             resident.iter().all(|&n| n < 32),
             "retained sites {resident:?}"
         );
-    }
-}
-use hyper_lsp_core::shared::{CandidateQuery, CandidateScope};
-impl JavaProvider {
-    pub fn calibrate(&mut self, id: &str, c: &Cancellation) -> Result<bool> {
-        self.covered = None;
-        self.mapper_scope = None;
-        let shared = self.shared.as_ref().ok_or(Error::Invalid)?;
-        self.covered = self.host.prepare_candidates(id, shared.spec(), c)?;
-        // Only retain the XML exception set for this exact bound revision. A
-        // write, a different binding, or a lost epoch invalidates the Java scope
-        // before it can authorize any negative. No XML fact is a negative
-        // without an independent mapper proof. Keep every unprojected XML.
-        if self.covered.is_some() && std::env::var("PAIR").as_deref() != Ok("reach") {
-            let analysis = shared.mapper_spec();
-            if let Some(scope) = self.host.prepare_candidates(id, analysis, c)? {
-                let mut keep = BTreeMap::new();
-                let complete = self.host.visit_candidates(
-                    &scope,
-                    CandidateQuery {
-                        session: id,
-                        revision: self.host.revision(),
-                        analysis,
-                        proven_keys: Some(&["*".to_owned()]),
-                    },
-                    c,
-                    &mut |uri| {
-                        if uri.ends_with(".xml") && !uri.ends_with("/pom.xml") {
-                            let lease = self
-                                .host
-                                .reserve(uri.len() + std::mem::size_of::<(String, Lease)>() * 4)?;
-                            keep.insert(uri.to_owned(), lease);
-                        }
-                        Ok(())
-                    },
-                )?;
-                if complete {
-                    self.mapper_scope = Some(keep);
-                }
-            }
-        }
-        Ok(self.covered.is_some())
-    }
-    fn query_keys(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Option<Vec<String>>> {
-        let (Some(index), Some(shared), Some(doc)) = (&self.covered, &self.shared, &r.document)
-        else {
-            return Ok(None);
-        };
-        if !doc.uri.ends_with(".java")
-            || !matches!(
-                r.operation,
-                Operation::Definition | Operation::References | Operation::Implementation
-            )
-        {
-            return Ok(None);
-        }
-        let unit = shared.unit(h, &r.session_id, &doc.uri, c)?;
-        let Some(m) = method_filter(r, &unit).filter(|x| x.zero_arg) else {
-            return Ok(None);
-        };
-        let mut keys = vec!["*".to_owned()];
-        if r.operation == Operation::References {
-            let pos = r.position.as_ref().ok_or(Error::Invalid)?;
-            let (i, site) =
-                super::site_at(&unit, pos.line, pos.character as usize).ok_or(Error::Invalid)?;
-            if site.call || unit.competing_imports.contains_key(&i) {
-                return Ok(None);
-            }
-            keys.push(format!("Q/{}/{}", m.name, m.owner));
-            keys.push(format!("C/{}", m.name));
-            keys.push(format!("O/{}", m.owner));
-        } else {
-            keys.push(format!("D/{}", m.name));
-        }
-        let select = |keys: &[String], paths: &mut std::collections::BTreeSet<String>| {
-            self.host.visit_candidates(
-                index,
-                CandidateQuery {
-                    session: &r.session_id,
-                    revision: r.revision,
-                    analysis: shared.spec(),
-                    proven_keys: Some(keys),
-                },
-                c,
-                &mut |u| {
-                    if u.ends_with(".xml")
-                        && !u.ends_with("/pom.xml")
-                        && self
-                            .mapper_scope
-                            .as_ref()
-                            .is_some_and(|xs| !xs.contains_key(u))
-                    {
-                        return Ok(());
-                    }
-                    paths.insert(u.to_owned());
-                    Ok(())
-                },
-            )
-        };
-        let mut paths = std::collections::BTreeSet::new();
-        if !select(&keys, &mut paths)? {
-            return Ok(None);
-        }
-        if r.operation == Operation::Implementation {
-            let mut frontier = vec![m.owner.to_string()];
-            let mut known = std::collections::BTreeSet::from([m.owner.to_string()]);
-            let mut expanded = std::collections::BTreeSet::new();
-            let mut edges = std::collections::BTreeMap::<String, Vec<String>>::new();
-            let mut scan = paths
-                .iter()
-                .filter(|uri| uri.ends_with(".java"))
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut probes = 0;
-            while !frontier.is_empty() {
-                let todo = frontier
-                    .iter()
-                    .map(|n| format!("P/{n}"))
-                    .collect::<Vec<_>>();
-                probes += todo.len();
-                let mut selected = std::collections::BTreeSet::new();
-                if !select(&todo, &mut selected)? {
-                    return Ok(None);
-                }
-                scan.extend(selected.into_iter().filter(|u| u.ends_with(".java")));
-                for uri in scan.drain(..) {
-                    if c.cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    if !expanded.insert(uri.clone()) {
-                        continue;
-                    }
-                    let row = shared.scan_unit(h, &r.session_id, &uri, c)?;
-                    paths.insert(uri);
-                    for (child, parents) in &row.parents {
-                        for parent in parents {
-                            edges.entry(parent.clone()).or_default().push(child.clone());
-                        }
-                    }
-                    for (child, parent) in &row.base {
-                        edges.entry(parent.clone()).or_default().push(child.clone());
-                    }
-                }
-                // Every uncovered file was included in the initial wildcard set.
-                // Later hits can include intermediate classes unrelated to the
-                // current owner. Retain edges, but only query reachable parents.
-                let mut next = Vec::new();
-                for parent in frontier {
-                    for child in edges.remove(&parent).unwrap_or_default() {
-                        if known.insert(child.clone()) {
-                            next.push(child)
-                        }
-                    }
-                }
-                frontier = next;
-            }
-            println!("PROBES owner_keys={probes} files={}", expanded.len());
-        }
-
-        Ok(Some(paths.into_iter().collect()))
     }
 }
