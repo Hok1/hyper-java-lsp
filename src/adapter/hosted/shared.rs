@@ -544,22 +544,17 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        // An unprepared widening scan needs the entire type graph. Once
-        // its rows exceed one working allowance, probe without admission.
-        if (method.row_bytes <= self.store_limit
-            && (!method.widen || method.row_bytes <= self.working_bytes as u64))
-            || require_java_parser_budget(self.working_bytes).is_err()
-        {
-            // Avoid promoting a bulk SQLite scan into the interactive hot set.
-            // Use full encoded row bytes as a scheduling hint, not a memory cap:
-            // one-shot reads still authorize, hash and validate every row.
-            // Memory-only sessions need joint reads for their only cache.
-            let section =
-                if self.store_limit != u64::MAX && method.row_bytes >= self.working_bytes as u64 {
-                    Section::Scan
-                } else {
-                    Section::Unit
-                };
+        if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
+            // Bulk argument graphs on memory-only runtimes use the one-shot
+            // Core path after one allowance. SQLite-only probes are unavailable
+            // there. All rows still undergo authorization and extraction.
+            let section = if (self.store_limit != u64::MAX || method.widen)
+                && method.row_bytes >= self.working_bytes as u64
+            {
+                Section::Scan
+            } else {
+                Section::Unit
+            };
             return self.read_with(
                 uri,
                 c,
