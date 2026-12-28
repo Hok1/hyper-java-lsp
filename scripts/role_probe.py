@@ -84,3 +84,29 @@ s=p.read_text().replace('    println!("MANAGED parses=', '''
 assert 'RADIUS warm' in s
 s=s.replace('if mode=="baseline"{GENERATION.store(0,Relaxed);}', '')
 p.write_text(s)
+# Use the same Java key extractor for split calibration and cold batches.
+p=Path("src/adapter/hosted/shared.rs")
+s=p.read_text(encoding="utf8")
+s=s[:s.index('fn inline_keys(')]+Path('scripts/direct_keys.inc').read_text()+s[s.index('pub(crate) fn extra()'):]
+s=s.replace('out.candidate_keys(&inline_keys(&unit)?)?;', '''if uri.contains("Clock") && std::env::var("PAIR").unwrap()=="holes" {
+                    out.candidate_keys(&["*".into()])?;
+                } else {
+                    out.candidate_keys(&inline_keys(&unit)?)?;
+                }''')
+s=s.replace('let row = crate::mybatis::MapperFacts::extract(text);','''let row = crate::mybatis::MapperFacts::extract(text);
+            if out.wants_candidate_keys() && std::env::var("PAIR").unwrap()!="split" {
+                if text.contains("<mapper") || text.contains(":mapper") {out.candidate_keys(&["*".into()])?;}
+                else {out.candidate_keys(&[])?;}
+            }''')
+p.write_text(s,encoding="utf8")
+p=Path("src/adapter/hosted.rs")
+s=p.read_text(encoding="utf8")
+s=s[:s.index('if unit.syntax_gap{return Ok(vec!["*".into()])}')]+"""shared::inline_keys(&unit)
+"""+s[s.index('    })?;',s.index('let unit=shared::decode_projection')):]
+s=s.replace('keys.push(format!("R/{}",m.name));','return Ok(None);')
+s=s.replace(' || text.contains("<mapper") || text.contains(":mapper") {',' {')
+assert 'P/{child}' in s and 'shared::inline_keys' in s
+p.write_text(s,encoding="utf8")
+p=Path("scripts/mixed.inc")
+s=p.read_text().replace('"four"=>4','"four"|"holes"|"split"=>4').replace('JavaFacts::install(&rt, 4_000_000)','JavaFacts::install_configured(&rt, 4_000_000,"direct-test-1")')
+p.write_text(s)
