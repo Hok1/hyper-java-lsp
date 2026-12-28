@@ -21,8 +21,8 @@ $rounds=foreach($project in 'mall','ruoyi'){
     $sha=if($project -eq 'mall'){'dcaa93b3150352e5044708d7211b5bed0af4509f'}else{'e7e155063cfd8d6993625835b5bd3910260cc981'}
     $folder=if($project -eq 'mall'){"mall-$sha"}else{"RuoYi-Vue-$sha"}
     $root=(Resolve-Path "target/real/$folder").Path
-    foreach($round in 1..3){
-        $info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path 'target/release/examples/real.exe').Path)
+    foreach($round in 1..1){
+        $info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path "target/release/examples/$env:ENTRY.exe").Path)
         $info.UseShellExecute=$false
         $info.RedirectStandardOutput=$true
         $info.CreateNoWindow=$true
@@ -31,7 +31,10 @@ $rounds=foreach($project in 'mall','ruoyi'){
         $proc=[Diagnostics.Process]::Start($info)
         $output=$proc.StandardOutput.ReadToEndAsync()
         $watch=[Diagnostics.Stopwatch]::StartNew()
+        $wsPeak=0L
         $samples=while(!$proc.HasExited){
+            $proc.Refresh()
+            $wsPeak=[Math]::Max($wsPeak,$proc.PeakWorkingSet64)
             $pws=[JavaMemory]::PrivateWorkingSet($proc.Handle)
             if($pws -gt 0){[ordered]@{ms=$watch.ElapsedMilliseconds;privateWorkingSet=$pws}}
             Start-Sleep -Milliseconds 12
@@ -45,7 +48,7 @@ $rounds=foreach($project in 'mall','ruoyi'){
         $peak=($samples.privateWorkingSet | Measure-Object -Maximum).Maximum
         $p95=$sorted[[math]::Ceiling($sorted.Count * .95)-1]
         Write-Host "$project $round files=$($result.files) readIndexUs=$($result.readIndexUs) P95us=$p95 peakBytes=$peak"
-        [ordered]@{sha=$sha;round=$round;results=$result;memory=@($samples);peakBytes=$peak;p95Us=$p95}
+        [ordered]@{sha=$sha;round=$round;results=$result;memory=@($samples);peakBytes=$peak;wsPeak=$wsPeak;p95Us=$p95}
     }
 }
 [ordered]@{commit=(git rev-parse HEAD);core=(Get-Content docs/CORE_REVISION -Raw).Trim();os=[Environment]::OSVersion.VersionString;cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name;rust=(rustc -V);binaryBytes=(Get-Item target/release/hyper-java-lsp.exe).Length;rounds=$rounds} | ConvertTo-Json -Depth 12 -Compress | Set-Content -Encoding utf8 docs/core-measurements.json

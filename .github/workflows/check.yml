@@ -1,76 +1,112 @@
-name: Java navigation checks
-on: [push, pull_request]
+name: Disposable Java method projection and full provider comparison
+on:
+  push:
+    branches: [bench/java-74-acceptance]
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: windows-2022
+  compare:
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Hok1/hyper-lsp-core
-          ref: 33602479b93b8792352de2c1fd1e811d7504bbd7
-          sparse-checkout: tools/architecture
-          path: target/contract
+          ref: 7b579ff26de9fe5562e275ec65ef1ae980797bc2
+          path: core
           persist-credentials: false
-      - name: Shared architecture controls
-        run: python -B target/contract/tools/architecture/test_gate.py
-      - name: Verify Java rule changes
-        shell: pwsh
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if (!$env:BASE -or $env:BASE -match '^0+$') {
-            $env:BASE = git merge-base HEAD origin/main
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          if ($env:BASE -notmatch '^[0-9a-f]{40}$') { throw 'Missing base for policy diff' }
-          python -B target/contract/tools/architecture/check_rules.py $env:BASE
-      - run: rustup show
-      - run: cargo fetch --locked
-      - name: Verify single locked Core for Windows
-        shell: pwsh
-        run: |
-          $rev = (Get-Content docs/CORE_REVISION -Raw).Trim()
-          $source = "git+https://github.com/Hok1/hyper-lsp-core?rev=$rev#$rev"
-          foreach ($features in @('', 'persistent', 'sources-jar', 'persistent,sources-jar')) {
-            $flags = if ($features) { @('--features', $features) } else { @() }
-            $data = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc @flags
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $core = @(($data | ConvertFrom-Json).packages | Where-Object name -eq 'hyper-lsp-core')
-            if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
-            Write-Output "java features=[$features] core=$($core[0].version) source=$source"
-          }
-      - name: Java provider architecture boundary
-        shell: pwsh
-        run: ./scripts/provider-boundary.ps1
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
-        run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
-          }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
+      - run: |
+          cargo fetch --locked
+          if ($LASTEXITCODE){exit 1}
+          git diff --exit-code bc2c45e7193bd4a969dc2f3c8e4c00a4493452b8 HEAD -- Cargo.toml Cargo.lock docs/CORE_REVISION src tests examples
+          if ($LASTEXITCODE) {exit 1}
+          $sdk=@((cargo metadata --format-version 1 --locked --offline | ConvertFrom-Json).packages|Where-Object name -eq "hyper-lsp-core")
+          if ($sdk.Count -ne 1 -or !$sdk[0].source.EndsWith("#7b579ff26de9fe5562e275ec65ef1ae980797bc2")){throw "core mismatch"}
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
         with:
-          name: java-smoke-windows-x64
-          path: smoke.json
+          repository: yangzongzhuan/RuoYi-Vue
+          ref: e7e155063cfd8d6993625835b5bd3910260cc981
+          path: target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: macrozheng/mall
+          ref: dcaa93b3150352e5044708d7211b5bed0af4509f
+          path: target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f
+          persist-credentials: false
+      - name: Public real marked cases through legacy and verified providers
+        shell: pwsh
+        run: |
+          Copy-Item scripts/bound.inc examples/bound.rs
+          cargo build --release --features persistent --offline --locked -j1 --bins --example real --example bound
+          if ($LASTEXITCODE){exit 1}
+          foreach($entry in 'real','bound'){
+            $env:ENTRY=$entry
+            ./scripts/real.ps1
+            $report=Get-Content docs/core-measurements.json -Raw|ConvertFrom-Json
+            foreach($round in $report.rounds){
+              $v=$round.results
+              $expected=if($v.project -eq 'mall'){23}else{24}
+              if($v.rows.Count -ne $expected -or $v.queryUs.Count -ne 10*$expected){throw "case count"}
+              Write-Output "DAILY $entry $($v.project) n=$expected P95us=$($round.p95Us) pws=$($round.peakBytes) files=$($v.files) direct=$(@($v.rows|Where-Object coreDirect).Count)"
+              $v.rows | ForEach-Object {Write-Output "CASE $entry $($v.project) $($_.case[0]) $($_.case[1]) $($_.outcome) direct=$($_.coreDirect) n=$($_.items.Count)"}
+            }
+          }
+      - uses: actions/checkout@v4
+        if: success() || failure()
+        with:
+          repository: apache/hadoop
+          ref: 4d7825309348956336b8f06a08322b78422849b1
+          path: target/real/hadoop
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/*.java
+            **/*.xml
+            **/application*.properties
+            **/application*.yml
+            **/application*.yaml
+      - run: python -I scripts/scale_sources.py hadoop
+        if: success() || failure()
+      - run: Copy-Item scripts/mixed.inc tests/mixed.rs
+        if: success() || failure()
+      - name: Sequential public-provider workload
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          ./scripts/memory.ps1
+          $ErrorActionPreference='Stop'
+          $events=cargo test --release --locked --offline -j1 --features persistent --test mixed --no-run --message-format=json
+          if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
+          $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
+          $failures=0
+          foreach ($variant in 'full','verified','holes') {
+            $side='hadoop'
+            $env:PAIR=$variant
+            $env:CASE=$side
+            $p=Start-Process -FilePath $exe -ArgumentList 'scale','--exact','--nocapture' -PassThru -NoNewWindow -RedirectStandardOutput "$variant.log"
+            $ws=0L
+            $private=0L
+            $cpu=0
+            while(!$p.HasExited){
+              $p.Refresh()
+              $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+              $private=[Math]::Max($private,[JavaMemory]::PrivateWorkingSet($p.Handle))
+              $cpu=[Math]::Max([double]$cpu,[double]$p.TotalProcessorTime.TotalMilliseconds)
+              Start-Sleep -Milliseconds 15
+            }
+            $p.WaitForExit()
+            Write-Output "MIX $side ws=$ws pws=$private cpu_ms=$cpu exit=$($p.ExitCode)"
+            Get-Content "$variant.log" | Select-String -NoEmphasis '^(MIX |COUNTS|MANAGED|RESIDENT|SIEVE |CALIBRATED|FENCE |RADIUS |CANDIDATES |PROBES )'
+            if ($p.ExitCode){Get-Content "$variant.log" -Tail 12;throw "provider failure"}
+            $rows=@(Get-Content "$variant.log" | Where-Object {$_ -match '^ENDPOINT '})
+            $rows | ForEach-Object {Write-Output $_}
+            if ($rows.Length -ne 459){throw 'incomplete'}
+            if($variant -eq 'full'){$control=$rows -join "`n"}elseif(($rows -join "`n") -cne $control){throw 'endpoint mismatch'}
+            Write-Output "SIEVE $variant 459 endpoints equal"
+          }
+
