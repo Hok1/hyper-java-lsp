@@ -93,6 +93,8 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 
 Desktop 在同步会话和授权快照后调用 `let p = java_facts.provider_with_files(session.clone(), files.clone());`，再调用 `p.attach(workspace, serde_json::Value::Null, working_bytes)?`。H1、Hosted 和 Editor 共用此绑定。files 实现 Core WorkspaceFiles，按 URI 严格递增枚举，限制 read 的授权范围，快照过期时 current 返回 false。跨页保持绑定，编辑或撤权后通过 Runtime 同步并重新绑定。普通 new 和 provider 仍只适用于驻留输入。
 
+宿主用同一 Runtime 的 `JavaFacts::analysis()` 建立 Java v11 视图，用 `JavaFacts::mapper_analysis()` 建立已授权非 POM XML 的 java-mybatis v1 视图。两种视图可按 Core 批次一起提交。释放前丢弃输入和视图的外部引用。后台进度分别记录 Java、非 POM XML、其他配置，非 Mapper XML 的空事实也只表示已检查此输入。仅当本批全部成功且确认持久化时才计入持久就绪，不能用释放字节数、内存命中或文件总数推算。草稿不入库。清单查询重验授权，跨文件别名和模块可见性按当前快照计算。POM 和应用配置不属于此 XML 分区。
+
 清单遍历失败直接报错。已绑定清单通过 Core file_facts 再授权并校验正文摘要，使用 persistent 特性和 Runtime::open_cached 可复用 facts_batch 写入的事实，不用 Saved 改写会话。草稿走会话内存。整份编码超额时重新申请工作及源码租约，按授权正文计算所需部分，租约不足仍返回错误。跨文件 H1 单次请求仍保留解码后的语义单元，无持久缓存时翻页可能重新解析。资源验收需另测 Desktop 进程树。复验用 `cargo test --locked --test manifest`。
 
 ### 手动块缩进
