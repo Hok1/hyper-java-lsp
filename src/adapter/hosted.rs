@@ -24,6 +24,7 @@ fn status(e: Error) -> Status {
 }
 pub struct JavaProvider {
     covered: Option<CandidateScope>,
+    mapper_scope: Option<BTreeMap<String, Lease>>,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -35,6 +36,7 @@ impl JavaProvider {
             workspace: workspace.into(),
             shared: None,
             covered: None,
+            mapper_scope: None,
             host,
             handles: Mutex::default(),
         }
@@ -962,8 +964,41 @@ use hyper_lsp_core::shared::{CandidateQuery, CandidateScope};
 impl JavaProvider {
     pub fn calibrate(&mut self, id: &str, c: &Cancellation) -> Result<bool> {
         self.covered = None;
+        self.mapper_scope = None;
         let shared = self.shared.as_ref().ok_or(Error::Invalid)?;
         self.covered = self.host.prepare_candidates(id, shared.spec(), c)?;
+        // Only retain the XML exception set for this exact bound revision. A
+        // write, a different binding, or a lost epoch invalidates the Java scope
+        // before it can authorize any negative. No XML fact is a negative
+        // without an independent mapper proof. Keep every unprojected XML.
+        if self.covered.is_some() && std::env::var("PAIR").as_deref() != Ok("reach") {
+            let analysis = shared.mapper_spec();
+            if let Some(scope) = self.host.prepare_candidates(id, analysis, c)? {
+                let mut keep = BTreeMap::new();
+                let complete = self.host.visit_candidates(
+                    &scope,
+                    CandidateQuery {
+                        session: id,
+                        revision: self.host.revision(),
+                        analysis,
+                        proven_keys: Some(&["*".to_owned()]),
+                    },
+                    c,
+                    &mut |uri| {
+                        if uri.ends_with(".xml") && !uri.ends_with("/pom.xml") {
+                            let lease = self
+                                .host
+                                .reserve(uri.len() + std::mem::size_of::<(String, Lease)>() * 4)?;
+                            keep.insert(uri.to_owned(), lease);
+                        }
+                        Ok(())
+                    },
+                )?;
+                if complete {
+                    self.mapper_scope = Some(keep);
+                }
+            }
+        }
         Ok(self.covered.is_some())
     }
     fn query_keys(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Option<Vec<String>>> {
@@ -1008,6 +1043,15 @@ impl JavaProvider {
                 },
                 c,
                 &mut |u| {
+                    if u.ends_with(".xml")
+                        && !u.ends_with("/pom.xml")
+                        && self
+                            .mapper_scope
+                            .as_ref()
+                            .is_some_and(|xs| !xs.contains_key(u))
+                    {
+                        return Ok(());
+                    }
                     paths.insert(u.to_owned());
                     Ok(())
                 },

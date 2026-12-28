@@ -1,7 +1,7 @@
 name: Disposable Java method projection and full provider comparison
 on:
   push:
-    branches: [bench/java-bound-sdk]
+    branches: [bench/java-bound-xml]
 permissions:
   contents: read
 jobs:
@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE){$events|ForEach-Object {($_|ConvertFrom-Json).message.rendered};exit 1}
           $exe=($events|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.executable -and $_.target.name -eq 'mixed'}).executable
           $failures=0
-          foreach ($variant in 'reach','holes') {
+          foreach ($variant in 'reach','xml','holes') {
             $side='hadoop'
             $env:PAIR=$variant
             $env:CASE=$side

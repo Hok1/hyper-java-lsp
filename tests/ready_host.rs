@@ -341,7 +341,7 @@ fn inline_two_sessions() {
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
         assert!(p.calibrate(id, &c).unwrap());
-        assert_eq!(host.visits.swap(0, Relaxed), 1);
+        assert_eq!(host.visits.swap(0, Relaxed), 2);
         let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
         (p, h, q)
     };
