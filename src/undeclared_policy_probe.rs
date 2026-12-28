@@ -1,0 +1,1 @@
+const MAX_PROJECT_BYTES: usize = 33_333_333;
