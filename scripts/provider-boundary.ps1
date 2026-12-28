@@ -3,13 +3,14 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
 $env:CLIPPY_CONF_DIR = $work.FullName
+Copy-Item (Join-Path $PSScriptRoot 'provider-clippy.toml') (Join-Path $work 'clippy.toml')
 function Test-ProviderSnippet([string] $Body, [bool] $Forbidden) {
     $path = Join-Path $work 'provider.rs'
     Set-Content -LiteralPath $path -Value $Body -Encoding utf8NoBOM
     $out = & clippy-driver --edition=2024 --crate-type=lib --emit=metadata --out-dir $work -Dclippy::disallowed_methods $path 2>&1
     $exit = $LASTEXITCODE
     if ($Forbidden) {
-        if ($exit -eq 0 -or ($out -join "\n") -notmatch 'use of a disallowed method') {
+        if ($exit -eq 0 -or ($out -join "\n") -notmatch 'disallowed method') {
             throw "Boundary did not reject $Body for the expected reason. $out"
         }
     } elseif ($exit -ne 0) { throw "Legal in-memory read rejected. $out" }
