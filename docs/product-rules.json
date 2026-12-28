@@ -44,7 +44,7 @@
     "scope": "src/lsp.rs result paging",
     "unit": "200 locations per page",
     "basis": "H1 transport batch",
-    "effect": "Continue through all cursors and reject failed delivery",
+    "effect": "Follow nextCursor and emit exact locations only. Page status is not checked by this stdio adapter",
     "boundary": "tests/process.rs stdio_references_keep_the_tail_across_ten_thousand_locations"
   }
 ]
