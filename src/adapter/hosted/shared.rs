@@ -48,6 +48,12 @@ pub struct JavaFacts {
     parses: Arc<AtomicUsize>,
     extractions: Arc<AtomicUsize>,
 }
+fn require_java_parser_budget(working_bytes: usize) -> Result<()> {
+    if working_bytes < 65536 {
+        return Err(Error::BudgetExceeded);
+    }
+    Ok(())
+}
 impl JavaFacts {
     pub fn install(rt: &Runtime, working_bytes: usize) -> Result<Self> {
         Self::install_configured(rt, working_bytes, "null")
@@ -70,9 +76,7 @@ impl JavaFacts {
             if !uri.ends_with(".java") {
                 return Err(Error::Invalid);
             }
-            if working_bytes < 65536 {
-                return Err(Error::BudgetExceeded);
-            }
+            require_java_parser_budget(working_bytes)?;
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -449,6 +453,9 @@ impl Shared {
                 Some(m) => method_row(data, m, r.operation),
                 None => serde_json::from_slice(data).map_err(|_| Error::Invalid),
             };
+        }
+        if !xml {
+            require_java_parser_budget(self.working_bytes)?;
         }
         let _work = h.reserve(self.working_bytes)?;
         if c.cancelled() {
