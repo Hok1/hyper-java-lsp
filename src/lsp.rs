@@ -86,6 +86,53 @@ fn write_locations(
     out.flush()
 }
 
+// didSave is a notification, not an authorized source payload. Read a complete
+// snapshot without holding a write-denying lock. Verify against a fresh open
+// before publishing, including same-length replacements and split UTF-8.
+fn saved_text(root: &Path, uri: &str) -> Option<String> {
+    let path = Url::parse(uri).ok()?.to_file_path().ok()?;
+    let authorized = || {
+        let meta = path.symlink_metadata().ok()?;
+        let real = path.canonicalize().ok()?;
+        (meta.is_file() && real.starts_with(root)).then_some(real)
+    };
+    let real = authorized()?;
+    let open = || {
+        if authorized()? != real {
+            return None;
+        }
+        let f = std::fs::File::open(&real).ok()?;
+        (f.metadata().ok()?.is_file() && authorized()? == real).then_some(f)
+    };
+    let mut file = open()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    // Tree-sitter byte offsets use uint32_t.
+    u32::try_from(len).ok()?;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    while bytes.len() < len {
+        let n = (len - bytes.len()).min(buf.len());
+        file.read_exact(&mut buf[..n]).ok()?;
+        bytes.try_reserve(n).ok()?;
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    if file.read(&mut buf[..1]).ok()? != 0 {
+        return None;
+    }
+    drop(file);
+    let mut check = open()?;
+    for expected in bytes.chunks(buf.len()) {
+        check.read_exact(&mut buf[..expected.len()]).ok()?;
+        if &buf[..expected.len()] != expected {
+            return None;
+        }
+    }
+    if check.read(&mut buf[..1]).ok()? != 0 || authorized()? != real {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 pub fn serve() -> Result<(), String> {
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
@@ -130,20 +177,7 @@ pub fn serve() -> Result<(), String> {
                 if !p.contains(uri) {
                     continue;
                 }
-                let Ok(path) = Url::parse(uri)
-                    .map_err(|_| ())
-                    .and_then(|v| v.to_file_path())
-                else {
-                    continue;
-                };
-                if path.is_symlink() || !path.canonicalize().is_ok_and(|v| v.starts_with(root)) {
-                    continue;
-                }
-                let mut text = String::new();
-                if let Ok(file) = std::fs::File::open(path)
-                    && file.take(2097153).read_to_string(&mut text).is_ok()
-                    && text.len() <= 2097152
-                {
+                if let Some(text) = saved_text(root, uri) {
                     revision = p.confirm_saved(uri, &text)?;
                 }
                 continue;
