@@ -66,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:direct2:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct3:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -488,8 +488,10 @@ impl Shared {
             }
             let data = Self::section(hit.as_slice(), Section::Unit)?;
             return match method {
-                Some(m) => method_row(data, m, r.operation),
-                None => serde_json::from_slice(data).map_err(|_| Error::Invalid),
+                Some(m) if !m.widen || r.operation != hyper_lsp_core::Operation::Definition => {
+                    method_row(data, m, r.operation)
+                }
+                _ => serde_json::from_slice(data).map_err(|_| Error::Invalid),
             };
         }
         if !xml {
@@ -543,16 +545,16 @@ impl Shared {
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
         if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
-            // Avoid promoting a bulk SQLite scan into the interactive hot set.
-            // Use full encoded row bytes as a scheduling hint, not a memory cap:
-            // one-shot reads still authorize, hash and validate every row.
-            // Memory-only sessions need joint reads for their only cache.
-            let section =
-                if self.store_limit != u64::MAX && method.row_bytes >= self.working_bytes as u64 {
-                    Section::Scan
-                } else {
-                    Section::Unit
-                };
+            // Bulk argument graphs on memory-only runtimes use the one-shot
+            // Core path after one allowance. SQLite-only probes are unavailable
+            // there. All rows still undergo authorization and extraction.
+            let section = if (self.store_limit != u64::MAX || method.widen)
+                && method.row_bytes >= self.working_bytes as u64
+            {
+                Section::Scan
+            } else {
+                Section::Unit
+            };
             return self.read_with(
                 uri,
                 c,
@@ -672,7 +674,8 @@ fn method_row(
         base: std::collections::BTreeMap<String, String>,
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
-    if text.contains('\\')
+    if scan.widen
+        || text.contains('\\')
         || text.contains(&scan.name)
         || (op == Operation::References && text.contains(scan.owner.as_ref()))
     {
@@ -712,6 +715,7 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
         name: "otherMethod".into(),
         owner: "pkg.Other".into(),
         zero_arg: true,
+        widen: false,
         row_bytes: 0,
     };
     for op in [Definition, Implementation, References] {

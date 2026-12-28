@@ -126,5 +126,45 @@
     "basis": "Same Java-only nominal type graph as existing Hosted relations",
     "effect": "Retain Java declarations and overlays for relation resolution. Mapper entries remain in H1.",
     "boundary": "tests/support/navigation.rs parameterized_navigation"
+  },
+  {
+    "rule": "java.widening.graph",
+    "path": "src/adapter.rs",
+    "statement": "let mut nominal = Nominal::default();",
+    "scope": "Method definition with resolved argument names",
+    "unit": "visible type declarations and applicable targets",
+    "basis": "H1 unique static proof required for exact dispatch",
+    "effect": "Start with no assumed edges. Preserve competing targets as partial rather than choosing by order.",
+    "boundary": "tests/navigation.rs subtype_argument_definition"
+  },
+  {
+    "rule": "java.widening.ambiguity",
+    "path": "src/adapter.rs",
+    "statement": "if (hit.kind == \"property\" || !nominal.0.is_empty()) && total > 1 {",
+    "scope": "Method definition with resolved argument names",
+    "unit": "visible type declarations and applicable targets",
+    "basis": "H1 unique static proof required for exact dispatch",
+    "effect": "Start with no assumed edges. Preserve competing targets as partial rather than choosing by order.",
+    "boundary": "tests/navigation.rs subtype_argument_definition"
+  },
+  {
+    "rule": "navigation.argument.parents",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": "for uri in selected.into_iter().filter(|u| u.ends_with(\".java\")) {",
+    "scope": "Java argument inheritance",
+    "unit": "source role",
+    "basis": "Only Java declares nominal argument edges",
+    "effect": "Other inputs remain in normal Maven and Mapper routing",
+    "boundary": "tests/support/navigation.rs parameterized_navigation"
+  },
+  {
+    "rule": "navigation.method.row-admission",
+    "path": "src/adapter/hosted/shared.rs",
+    "statement": "if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {",
+    "scope": "Unprepared manifest method definition scans",
+    "unit": "encoded row bytes and parser working bytes",
+    "basis": "Existing Core cache capacity hint and 65536 byte parser safety floor. No coverage or response limit.",
+    "effect": "Use Core file facts for widening after a working allowance. Only use SQLite-only probes above finite store capacity with adequate parser allowance. All rows remain eligible.",
+    "boundary": "tests/support/navigation.rs missing_java_reuses_parser_minimum_after_reopen and public Hadoop refreshQueues fallback 52308370361"
   }
 ]

@@ -83,6 +83,21 @@ impl WorkspaceFiles for Event {
             r#"package p; class Outer{ interface Factory{} }"# => {
                 "882d7a84a78f6f99e8a617cfaf543defbdf94bb3ddea71293e58e71068aea563"
             }
+            "interface Parent {}" => {
+                "4a832ffa17d16a873b705b67705a8409419a86de8cabc09f8305cb17255f819a"
+            }
+            "class Child implements Parent {}" => {
+                "9f52bdfc48096a213a560c203f1534a892cce3963804d1582825047378e352ad"
+            }
+            "class Concrete extends Child implements Parent { <Child> void other(){} }" => {
+                "c77421b3b51413f345e0ea2a6c8286ea1faffae1d1a538becf85d6225cea3444"
+            }
+            "interface Contract { void apply(Parent p); void apply(Child c); <Child> void other(); }" => {
+                "dbf4f9683c17c33cd46aee25a698e5b48b5b10dc3b7554dbda00323f15f139ea"
+            }
+            "class Client { Contract api; void go(Concrete value){ api.apply(value); } }" => {
+                "def85cb2981278ee544561708da48caff297085fcafa5abb234d2c46c31a6173"
+            }
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -680,6 +695,24 @@ fn parameterized_navigation() {
     for (uri, body) in PARAM {
         docs.insert(uri.into(), body.into());
     }
+    docs.insert(format!("{ROOT}Parent.java"), "interface Parent {}".into());
+    docs.insert(
+        format!("{ROOT}Child.java"),
+        "class Child implements Parent {}".into(),
+    );
+    docs.insert(
+        format!("{ROOT}Concrete.java"),
+        "class Concrete extends Child implements Parent { <Child> void other(){} }".into(),
+    );
+    docs.insert(
+        format!("{ROOT}Contract.java"),
+        "interface Contract { void apply(Parent p); void apply(Child c); <Child> void other(); }"
+            .into(),
+    );
+    docs.insert(
+        format!("{ROOT}Client.java"),
+        "class Client { Contract api; void go(Concrete value){ api.apply(value); } }".into(),
+    );
     for i in 0..noise {
         docs.insert(format!("{ROOT}F{i:05}.java"), "// unrelated".into());
     }
@@ -704,6 +737,7 @@ fn parameterized_navigation() {
         rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
     }
 
+    docs.insert(format!("{ROOT}pom.xml"), "<project/>".into());
     let host = Arc::new(Event {
         docs,
         epoch: 1.into(),
@@ -744,6 +778,22 @@ fn parameterized_navigation() {
             assert_eq!(page.items[0].range.start.character as usize, at(dst));
         }
     }
+    let client = format!("{ROOT}Client.java");
+    let contract = format!("{ROOT}Contract.java");
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","workspaceId":"W","sessionId":"S","requestId":"upcast",
+        "revision":h.revision(),"operation":"definition","document":{"uri":client,"version":1},
+        "position":{"line":0,"character":host.docs[&client].find("apply").unwrap()},"limit":1
+    }))
+    .unwrap();
+    let page = collect(&p, &h, &request, &c);
+    assert!(page.complete && page.next_cursor.is_none(), "{page:?}");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].uri, contract);
+    assert_eq!(
+        page.items[0].range.start.character as usize,
+        host.docs[&contract].rfind("apply").unwrap()
+    );
     let v = hyper_lsp_core::hosted::Hosted::new(&h, "S", &|| 1, Some(&p));
     let query = v.query(
         "relations",
