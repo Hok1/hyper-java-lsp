@@ -344,3 +344,16 @@ fn subtype_argument_definition() {
         }
     }
 }
+
+#[test]
+fn masked_type_parameter_is_not_a_package_subclass() {
+    let mut f = fixture();
+    let caller = "package p; class Caller<T> { Api real; void call(T request) { real.refreshQueues(request); } }";
+    f["request"]["position"] = json!({"line":0,"character":caller.find("refreshQueues").unwrap()});
+    f["documents"] = json!({"Caller.java":caller,"Api.java":"package p; interface Api { void refreshQueues(Request request); }","Request.java":"package p; class Request {}","T.java":"package p; class T extends Request {}"});
+    let page = create_provider("W1", 7, "file:///fixture/", &f["documents"])
+        .unwrap()
+        .query(&f["request"]);
+    assert_eq!(page["status"], "partial", "{page}");
+    assert!(page["items"].as_array().unwrap().is_empty());
+}
