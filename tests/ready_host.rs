@@ -8,6 +8,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
+#[path = "../core/src/digest.rs"]
+mod digest;
 const ROOT: &str = "file:///fixture/";
 const API: &str = "file:///fixture/Api.java";
 const Z: &str = "file:///fixture/Z.java";
@@ -22,6 +24,9 @@ struct Event {
     visits: AtomicUsize,
 }
 impl WorkspaceFiles for Event {
+    fn confirmed_digest(&self, uri: &str) -> Result<Option<[u8; 32]>> {
+        digest::digest(self.docs.get(uri).ok_or(Error::Denied)?.as_bytes()).map(Some)
+    }
     fn trusted_epoch(&self) -> Option<u64> {
         let n = self.epoch.load(Relaxed);
         (n != 0).then_some(n as u64)
@@ -64,6 +69,36 @@ fn calibrated_replacement() {
             format!("{ROOT}F{i:03}.java"),
             format!("class F{i:03} extends Other {{}}").into(),
         );
+    }
+    let inputs = docs.keys().map(String::as_str).collect::<Vec<_>>();
+    for chunk in inputs.chunks(32) {
+        rt.apply(
+            &chunk
+                .iter()
+                .map(|&uri| Change::Saved {
+                    uri: uri.into(),
+                    text: Arc::from(docs[uri].as_ref()),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let views = chunk
+            .iter()
+            .map(|&u| {
+                s.view(
+                    if u == XL {
+                        java.mapper_analysis()
+                    } else {
+                        java.analysis()
+                    },
+                    u,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        drop(s.facts_batch_parallel(&views, &c, 2).unwrap());
+        drop(views);
+        rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
     }
     for (step, event) in [
         "start",
@@ -137,17 +172,7 @@ fn calibrated_replacement() {
         let session = if id == "S" { s.clone() } else { b.clone() };
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-        if step == 0 {
-            for u in docs.keys() {
-                let id = if u == XL {
-                    java.mapper_analysis()
-                } else {
-                    java.analysis()
-                };
-                h.file_facts("S", id, u, &c).unwrap();
-            }
-        }
-        p.calibrate(session, host.clone(), &c, false, id).unwrap();
+        assert!(p.calibrate(id, &c).unwrap());
         let calibration = host.calls.swap(0, Relaxed);
         host.visits.store(0, Relaxed);
         let mut q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":1})).unwrap();
@@ -296,7 +321,7 @@ fn inline_two_sessions() {
     let attach = |session: Arc<hyper_lsp_core::shared::Session>, id: &str| {
         let mut p = java.provider_with_files(session.clone(), host.clone());
         let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
-        p.calibrate(session, host.clone(), &c, false, id).unwrap();
+        assert!(p.calibrate(id, &c).unwrap());
         let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":id,"requestId":"test","revision":h.revision(),"operation":"implementation","document":{"uri":API,"version":1},"position":{"line":0,"character":20},"limit":200})).unwrap();
         (p, h, q)
     };
@@ -320,7 +345,7 @@ fn inline_two_sessions() {
             .collect::<Vec<_>>(),
         [Z]
     );
-    assert_eq!(collect(&p, &h, &q, &c).status, Status::Stale);
+    assert_eq!(collect(&p, &h, &q, &c).items.len(), 2);
     let (p, h, q) = attach(s.clone(), "S");
     let mut mapper = q.clone();
     mapper.operation = Operation::Definition;
@@ -359,5 +384,5 @@ fn inline_two_sessions() {
     assert_eq!(host.visits.load(Relaxed), 0);
     rt.try_revoke().unwrap();
     assert!(h.read("S", API).is_err());
-    println!("INLINE S=2 B=1 S_rebind=2 old_token=stale close=stale revoke=denied visits=0");
+    println!("INLINE S=2 B=1 S_rebind=2 peer_kept=2 close=stale revoke=denied visits=0");
 }

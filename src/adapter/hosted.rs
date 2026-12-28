@@ -23,6 +23,7 @@ fn status(e: Error) -> Status {
     }
 }
 pub struct JavaProvider {
+    covered: Option<CandidateScope>,
     shared: Option<shared::Shared>,
     workspace: String,
     host: Arc<dyn HostServices>,
@@ -33,6 +34,7 @@ impl JavaProvider {
         Self {
             workspace: workspace.into(),
             shared: None,
+            covered: None,
             host,
             handles: Mutex::default(),
         }
@@ -148,7 +150,11 @@ impl JavaProvider {
         let (uris, manifest) = if local {
             (Vec::new(), h.has_manifest())
         } else {
-            inventory(h, &r.session_id, r.revision, c)?
+            if let Some(paths) = self.query_keys(h, r, c)? {
+                (paths, true)
+            } else {
+                inventory(h, &r.session_id, r.revision, c)?
+            }
         };
         let mut paths: std::collections::BTreeSet<_> = uris.into_iter().collect();
         // Preserve the attachment's serial working allowance. Only the legacy
@@ -950,5 +956,123 @@ mod projection_tests {
             resident.iter().all(|&n| n < 32),
             "retained sites {resident:?}"
         );
+    }
+}
+use hyper_lsp_core::shared::{CandidateQuery, CandidateScope};
+impl JavaProvider {
+    pub fn calibrate(&mut self, id: &str, c: &Cancellation) -> Result<bool> {
+        self.covered = None;
+        let shared = self.shared.as_ref().ok_or(Error::Invalid)?;
+        self.covered = self.host.prepare_candidates(id, shared.spec(), c)?;
+        Ok(self.covered.is_some())
+    }
+    fn query_keys(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Option<Vec<String>>> {
+        let (Some(index), Some(shared), Some(doc)) = (&self.covered, &self.shared, &r.document)
+        else {
+            return Ok(None);
+        };
+        if !doc.uri.ends_with(".java")
+            || !matches!(
+                r.operation,
+                Operation::Definition | Operation::References | Operation::Implementation
+            )
+        {
+            return Ok(None);
+        }
+        let unit = shared.unit(h, &r.session_id, &doc.uri, c)?;
+        let Some(m) = method_filter(r, &unit).filter(|x| x.zero_arg) else {
+            return Ok(None);
+        };
+        let mut keys = vec!["*".to_owned()];
+        if r.operation == Operation::References {
+            let pos = r.position.as_ref().ok_or(Error::Invalid)?;
+            let (i, site) =
+                super::site_at(&unit, pos.line, pos.character as usize).ok_or(Error::Invalid)?;
+            if site.call || unit.competing_imports.contains_key(&i) {
+                return Ok(None);
+            }
+            keys.push(format!("Q/{}/{}", m.name, m.owner));
+            keys.push(format!("C/{}", m.name));
+            keys.push(format!("O/{}", m.owner));
+        } else {
+            keys.push(format!("D/{}", m.name));
+        }
+        let select = |keys: &[String], paths: &mut std::collections::BTreeSet<String>| {
+            self.host.visit_candidates(
+                index,
+                CandidateQuery {
+                    session: &r.session_id,
+                    revision: r.revision,
+                    analysis: shared.spec(),
+                    proven_keys: Some(keys),
+                },
+                c,
+                &mut |u| {
+                    paths.insert(u.to_owned());
+                    Ok(())
+                },
+            )
+        };
+        let mut paths = std::collections::BTreeSet::new();
+        if !select(&keys, &mut paths)? {
+            return Ok(None);
+        }
+        if r.operation == Operation::Implementation {
+            let mut frontier = vec![m.owner.to_string()];
+            let mut known = std::collections::BTreeSet::from([m.owner.to_string()]);
+            let mut expanded = std::collections::BTreeSet::new();
+            let mut edges = std::collections::BTreeMap::<String, Vec<String>>::new();
+            let mut scan = paths
+                .iter()
+                .filter(|uri| uri.ends_with(".java"))
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut probes = 0;
+            while !frontier.is_empty() {
+                let todo = frontier
+                    .iter()
+                    .map(|n| format!("P/{n}"))
+                    .collect::<Vec<_>>();
+                probes += todo.len();
+                let mut selected = std::collections::BTreeSet::new();
+                if !select(&todo, &mut selected)? {
+                    return Ok(None);
+                }
+                scan.extend(selected.into_iter().filter(|u| u.ends_with(".java")));
+                for uri in scan.drain(..) {
+                    if c.cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if !expanded.insert(uri.clone()) {
+                        continue;
+                    }
+                    let row = shared.scan_unit(h, &r.session_id, &uri, c)?;
+                    paths.insert(uri);
+                    for (child, parents) in &row.parents {
+                        for parent in parents {
+                            edges.entry(parent.clone()).or_default().push(child.clone());
+                        }
+                    }
+                    for (child, parent) in &row.base {
+                        edges.entry(parent.clone()).or_default().push(child.clone());
+                    }
+                }
+                // Every uncovered file was included in the initial wildcard set.
+                // Later hits can include intermediate classes unrelated to the
+                // current owner. Retain edges, but only query reachable parents.
+                let mut next = Vec::new();
+                for parent in frontier {
+                    for child in edges.remove(&parent).unwrap_or_default() {
+                        if known.insert(child.clone()) {
+                            next.push(child)
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            println!("PROBES owner_keys={probes} files={}", expanded.len());
+        }
+
+        Ok(Some(paths.into_iter().collect()))
     }
 }

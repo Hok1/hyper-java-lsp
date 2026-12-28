@@ -15,18 +15,34 @@ use std::{
     time::Instant,
 };
 
+#[path = "../core/src/digest.rs"]
+mod digest;
+static GENERATION: AtomicUsize = AtomicUsize::new(1);
+static VISITS: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
 struct Inputs {
+    hashes: std::sync::Mutex<BTreeMap<String, [u8; 32]>>,
     paths: BTreeMap<String, PathBuf>,
     reads: AtomicUsize,
     stop: AtomicUsize,
     c: Cancellation,
 }
 impl WorkspaceFiles for Inputs {
+    fn trusted_epoch(&self) -> Option<u64> {
+        match GENERATION.load(Relaxed) {
+            0 => None,
+            x => Some(x as u64),
+        }
+    }
+    fn confirmed_digest(&self, u: &str) -> Result<Option<[u8; 32]>> {
+        Ok(self.hashes.lock().unwrap().get(u).copied())
+    }
     fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         for k in self.paths.keys() {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
+            VISITS.fetch_add(1, Relaxed);
             f(k)?;
         }
         Ok(())
@@ -36,7 +52,9 @@ impl WorkspaceFiles for Inputs {
         if self.reads.fetch_add(1, Relaxed) == self.stop.load(Relaxed) {
             self.c.cancel();
         }
-        Ok(std::fs::read_to_string(path).unwrap().into())
+        let t = std::fs::read_to_string(path).unwrap();
+        BYTES.fetch_add(t.len(), Relaxed);
+        Ok(t.into())
     }
 }
 #[test]
@@ -60,6 +78,7 @@ fn scale() {
     }
     let files = Arc::new(Inputs {
         paths,
+        hashes: Default::default(),
         reads: 0.into(),
         stop: usize::MAX.into(),
         c: Cancellation::default(),
@@ -95,14 +114,26 @@ fn scale() {
     let api_pos = at(&api, a);
     let caller_pos = at(&caller, b);
     let imp_pos = at(&imp, d);
-    let db=std::env::current_dir().unwrap().join(format!("target/managed-probe-{}",std::env::var("PAIR").unwrap()));
+    let db = std::env::current_dir().unwrap().join(format!(
+        "target/managed-probe-{}",
+        std::env::var("PAIR").unwrap()
+    ));
     std::fs::create_dir(&db).unwrap();
     let c = Cancellation::default();
+    let started = Instant::now();
+    let mode = std::env::var("PAIR").unwrap();
+    let before = files.reads.load(Relaxed);
     let open = || {
         let budget = Arc::new(Budget::new(100_000_000));
-        let rt = Runtime::open_managed("W", "file:///fixture/", budget.clone(), &db, 3 * 1024 * 1024 * 1024)
-            .unwrap();
-        let j = JavaFacts::install(&rt, 4_000_000).unwrap();
+        let rt = Runtime::open_managed(
+            "W",
+            "file:///fixture/",
+            budget.clone(),
+            &db,
+            3 * 1024 * 1024 * 1024,
+        )
+        .unwrap();
+        let j = JavaFacts::install_configured(&rt, 4_000_000, "direct-test-1").unwrap();
         (budget, rt, j)
     };
     {
@@ -116,18 +147,38 @@ fn scale() {
                 .iter()
                 .map(|&u| Change::Saved {
                     uri: u.into(),
-                    text: files.read(u).unwrap(),
+                    text: {
+                        let src = files.read(u).unwrap();
+                        files
+                            .hashes
+                            .lock()
+                            .unwrap()
+                            .insert(u.to_owned(), digest::digest(src.as_bytes()).unwrap());
+                        src
+                    },
                 })
                 .collect::<Vec<_>>();
             rt.apply(&changes).unwrap();
             drop(changes);
             let views = chunk
                 .iter()
-                .filter(|u| u.ends_with(".java")||(u.ends_with(".xml")&&!u.ends_with("/pom.xml")))
-                .map(|u| s.view(if u.ends_with(".java"){j.analysis()}else{j.mapper_analysis()}, u).unwrap())
+                .filter(|u| {
+                    u.ends_with(".java") || (u.ends_with(".xml") && !u.ends_with("/pom.xml"))
+                })
+                .map(|u| {
+                    s.view(
+                        if u.ends_with(".java") {
+                            j.analysis()
+                        } else {
+                            j.mapper_analysis()
+                        },
+                        u,
+                    )
+                    .unwrap()
+                })
                 .collect::<Vec<_>>();
             if !views.is_empty() {
-                if let Err(e) = s.facts_batch(&views, &c) {
+                if let Err(e) = s.facts_batch_parallel(&views, &c, 4) {
                     if failed == 0 {
                         println!(
                             "MIX {name} durable batch denied {e:?} at parse {}",
@@ -141,7 +192,21 @@ fn scale() {
             rt.release_saved(&s, s.revision(), chunk, &c).unwrap();
         }
         assert!(s.handle().list().is_empty());
-        let stats = rt.cache_stats().unwrap();println!("MANAGED limit={} active={} failed={failed}",stats.database_limit,stats.reserved_bytes);assert_eq!(failed,0);println!("MIX cold xml={} java={} writes={}",j.mapper_extractions(),j.parses(),stats.writes);assert_eq!(j.mapper_extractions(),402);assert_eq!(stats.writes,12394);assert_eq!(j.parses(),11992);
+        let stats = rt.cache_stats().unwrap();
+        println!(
+            "MANAGED limit={} active={} failed={failed}",
+            stats.database_limit, stats.reserved_bytes
+        );
+        assert_eq!(failed, 0);
+        println!(
+            "MIX cold xml={} java={} writes={}",
+            j.mapper_extractions(),
+            j.parses(),
+            stats.writes
+        );
+        assert_eq!(j.mapper_extractions(), 402);
+        assert_eq!(stats.writes, 12394);
+        assert_eq!(j.parses(), 11992);
         println!(
             "MIX {name} cold failed_files={failed} ms={} parses={} writes={} disk={} peak={} denials={}",
             t.elapsed().as_millis(),
@@ -160,13 +225,23 @@ fn scale() {
         let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
         (p, h)
     };
-    let (p, h) = attach();
+    let (mut p, h) = attach();
     println!("MIX {name} reopen us={}", t.elapsed().as_micros());
+    let calibrating = Instant::now();
+    assert!(p.calibrate("S", &c).unwrap());
+    println!(
+        "CALIBRATED mode={mode} ready_ms={} prepare_us={} total_reads={} visits={} lanes=4",
+        started.elapsed().as_millis(),
+        calibrating.elapsed().as_micros(),
+        files.reads.load(Relaxed) - before,
+        VISITS.swap(0, Relaxed)
+    );
+    assert_eq!(files.reads.load(Relaxed) - before, 12509);
     let request = |op: &str, u: &str, pos: Position, rev: u64| -> Request {
         serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"probe","revision":rev,"operation":op,"document":{"uri":u,"version":1},"position":pos,"includeDeclaration":false,"limit":200})).unwrap()
     };
     let def = request("definition", &caller, caller_pos, h.revision());
-    files.stop.store(files.reads.load(Relaxed) + 100, Relaxed);
+    files.stop.store(files.reads.load(Relaxed) + 2, Relaxed);
     let cancelled = collect(&p, &h, &def, &files.c);
     println!(
         "MIX {name} mid_cancel={:?} items={}",
@@ -183,14 +258,32 @@ fn scale() {
                pos: Position| {
         let t = Instant::now();
         let reads = files.reads.load(Relaxed);
+        VISITS.store(0, Relaxed);
+        BYTES.store(0, Relaxed);
+        let old_hits = rt.cache_stats().unwrap().hits;
         let mut hits = 0;
         let mut total = 0;
         let mut test = 0;
         let mut seen = std::collections::BTreeSet::new();
         loop {
             let page = collect(p, h, &r, &c);
-            let stats=rt.cache_stats().unwrap();
-            println!("RESIDENT {tag} live={} disk_hits={} disk_misses={} writes={} db_cache={} leased_connection={}",budget.in_use(),stats.hits,stats.misses,stats.writes,stats.page_cache_bytes,stats.reserved_bytes);
+            let stats = rt.cache_stats().unwrap();
+            println!(
+                "RADIUS {tag} visits={} bytes={} fact_hits={}",
+                VISITS.load(Relaxed),
+                BYTES.load(Relaxed),
+                stats.hits - old_hits
+            );
+            assert_eq!(VISITS.load(Relaxed), 0);
+            println!(
+                "RESIDENT {tag} live={} disk_hits={} disk_misses={} writes={} db_cache={} leased_connection={}",
+                budget.in_use(),
+                stats.hits,
+                stats.misses,
+                stats.writes,
+                stats.page_cache_bytes,
+                stats.reserved_bytes
+            );
             for i in &page.items {
                 let pos = i.range.start;
                 assert!(seen.insert((i.uri.clone(), pos.line, pos.character)));
@@ -262,9 +355,60 @@ fn scale() {
         caller_pos,
     );
 
-    println!("MANAGED parses={} hits={}",j.parses(),rt.cache_stats().unwrap().hits);assert_eq!(j.parses(),0);assert_eq!(j.mapper_extractions(),0);drop((p,h,session));
-    println!("RESIDENT last={} peak={}",budget.in_use(),budget.peak());
-    assert_eq!(budget.in_use(),rt.cache_stats().unwrap().reserved_bytes);
+    if mode != "holes" {
+        for (op, uri, pos, n) in [
+            ("definition", &caller, caller_pos, 1),
+            ("implementation", &api, api_pos, 3),
+            ("references", &api, api_pos, 200),
+        ] {
+            let q = request(op, uri, pos, h.revision());
+            let mut times = Vec::new();
+            let reads = files.reads.load(Relaxed);
+            let hits = rt.cache_stats().unwrap().hits;
+            VISITS.store(0, Relaxed);
+            BYTES.store(0, Relaxed);
+            for _ in 0..20 {
+                let start = Instant::now();
+                let result = collect(&p, &h, &q, &c);
+                times.push(start.elapsed().as_micros());
+                assert_eq!(result.status, Status::Ok);
+                assert!(result.complete);
+                assert_eq!(result.items.len(), n);
+                assert_eq!(result.next_cursor.is_some(), op == "references");
+            }
+            let mut sorted = times.clone();
+            sorted.sort_unstable();
+            println!(
+                "RADIUS warm op={op} p95={} times={times:?} calls={} visits={} bytes={} hits={}",
+                sorted[18],
+                files.reads.load(Relaxed) - reads,
+                VISITS.load(Relaxed),
+                BYTES.load(Relaxed),
+                rt.cache_stats().unwrap().hits - hits
+            );
+            assert_eq!(VISITS.load(Relaxed), 0);
+        }
+    }
+    println!(
+        "MANAGED parses={} hits={}",
+        j.parses(),
+        rt.cache_stats().unwrap().hits
+    );
+    assert_eq!(j.parses(), 0);
+    assert_eq!(j.mapper_extractions(), 0);
+    let old = request("definition", &caller, caller_pos, h.revision());
+    GENERATION.store(0, Relaxed);
+    let stale = collect(&p, &h, &old, &c);
+    assert!(stale.items.is_empty() && stale.next_cursor.is_none() && !stale.complete);
+    assert_eq!(stale.status, Status::Stale);
+    GENERATION.store(2, Relaxed);
+    assert!(h.read("S", &caller).is_err());
+    rt.try_revoke().unwrap();
+    assert!(h.read("S", &caller).is_err());
+    println!("FENCE loss/regrant/revoke ok");
+    drop((p, h, session));
+    println!("RESIDENT last={} peak={}", budget.in_use(), budget.peak());
+
     drop(rt);
-    assert_eq!(budget.in_use(),0);
+    assert_eq!(budget.in_use(), 0);
 }

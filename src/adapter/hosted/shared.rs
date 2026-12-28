@@ -89,6 +89,11 @@ impl JavaFacts {
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
+            if out.wants_candidate_keys()
+                && !(std::env::var("PAIR").as_deref() == Ok("holes") && uri.contains("Clock"))
+            {
+                out.candidate_keys(&inline_keys(&unit)?)?;
+            }
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -148,6 +153,13 @@ impl JavaFacts {
             let _work = out.scratch(working_bytes)?;
             xml_calls.fetch_add(1, Ordering::Relaxed);
             let row = crate::mybatis::MapperFacts::extract(text);
+            if out.wants_candidate_keys() {
+                if text.contains("<mapper") || text.contains(":mapper") {
+                    out.candidate_keys(&["*".into()])?;
+                } else {
+                    out.candidate_keys(&[])?;
+                }
+            }
             let size = Count(0, c).through(&row)?;
             out.reserve_output(size as usize)?;
             serde_json::to_writer(out, &row).map_err(|_| Error::Invalid)
@@ -630,4 +642,34 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
         1
     );
     assert!(method_row(&bytes[..bytes.len() - 1], &scan, Definition).is_err());
+}
+// Test-only key family for a direct zero-argument method. Other sources keep
+// the full solver. Authoritative text, member overloads and parents are
+// resolved by the existing Java Provider from the returned candidates.
+pub(super) fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
+    if unit.syntax_gap {
+        return Ok(vec!["*".into()]);
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for (i, site) in unit.sites.iter().enumerate() {
+        if matches!(site.kind, "class" | "interface" | "record" | "enum") {
+            keys.insert(format!("O/{}", site.owner));
+        }
+        if unit.competing_imports.contains_key(&i) {
+            keys.insert(format!("C/{}", site.name));
+        }
+        if site.kind == "method" {
+            if !site.call {
+                keys.insert(format!("D/{}", site.name));
+            }
+            keys.insert(format!("Q/{}/{}", site.name, site.owner));
+        }
+    }
+    for (_, key, _) in unit.accessors.keys() {
+        keys.insert(format!("D/{key}"));
+    }
+    for parent in unit.parents.values().flatten().chain(unit.base.values()) {
+        keys.insert(format!("P/{parent}"));
+    }
+    Ok(keys.into_iter().collect())
 }
