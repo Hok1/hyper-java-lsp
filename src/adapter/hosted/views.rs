@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "persistent"))]
+mod candidates;
 use super::{JavaProvider, Runtime};
 use crate::java::applied;
 use crate::{children, field};
@@ -111,7 +113,7 @@ impl<'a> Source<'a> {
         }
     }
 }
-fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, Status> {
+pub(super) fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, Status> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -380,6 +382,10 @@ impl HostedProvider for JavaProvider {
         let s = q.scope();
         if !s.document.uri.ends_with(".java") {
             return Err(Status::Unsupported);
+        }
+        #[cfg(all(windows, feature = "persistent"))]
+        if let Some(batch) = self.indexed_links(h, q, c, &rt)? {
+            return Ok(batch);
         }
         let (paths, manifest) =
             super::inventory(h, &s.session_id, s.revision, c).map_err(super::status)?;
