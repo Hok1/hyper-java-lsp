@@ -35,6 +35,7 @@ s=s.replace('let paths=index.candidates(r.revision,c,&keys)?;', '''
     }
     let paths=paths.into_iter().collect::<Vec<_>>();
 ''')
+s=s.replace('c:&Cancellation,holes:bool)','c:&Cancellation,holes:bool,session_id:&str)').replace('h.read("S",uri)','h.read(session_id,uri)').replace('h.read_cached_facts("S",shared','h.read_cached_facts(session_id,shared')
 assert 'P/{parent}' in s and 'P/{child}' in s and 'keys.push("E"' not in s
 p.write_text(s,encoding="utf8")
 p=Path('scripts/mixed.inc')

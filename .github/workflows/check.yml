@@ -1,7 +1,7 @@
 name: Disposable Java method projection and full provider comparison
 on:
   push:
-    branches: [bench/java-edge-pair]
+    branches: [bench/java-epoch-events]
 permissions:
   contents: read
 jobs:
