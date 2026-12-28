@@ -804,86 +804,78 @@ fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool)
                         .unwrap()
                         .encode_utf16()
                         .count();
-                    let args: Box<[String]> =
-                        field(n, if call { "arguments" } else { "parameters" })
-                            .map(|a| {
-                                if call && !ctor {
-                                    let mut start = a.start_byte() + 1;
-                                    let mut ordinal = 0;
-                                    for token in a.children(&mut a.walk()) {
-                                        if token.kind() == "," {
-                                            unit.arguments.push((
-                                                unit.sites.len(),
-                                                start,
-                                                token.end_byte(),
-                                                ordinal,
-                                            ));
-                                            ordinal += 1;
-                                            start = token.end_byte();
-                                        }
+                    let args = field(n, if call { "arguments" } else { "parameters" })
+                        .map(|a| {
+                            if call && !ctor {
+                                let mut start = a.start_byte() + 1;
+                                let mut ordinal = 0;
+                                for token in a.children(&mut a.walk()) {
+                                    if token.kind() == "," {
+                                        unit.arguments.push((
+                                            unit.sites.len(),
+                                            start,
+                                            token.end_byte(),
+                                            ordinal,
+                                        ));
+                                        ordinal += 1;
+                                        start = token.end_byte();
                                     }
-                                    let end = a.end_byte()
-                                        + usize::from(a.has_error() && !text(a).ends_with(')'));
-                                    unit.arguments.push((unit.sites.len(), start, end, ordinal));
                                 }
-                                children(a)
-                                    .into_iter()
-                                    .filter(|v| !v.kind().ends_with("comment"))
-                                    .enumerate()
-                                    .map(|(position, v)| {
-                                        if v.kind() == "method_invocation"
-                                            && let Some(receiver) =
-                                                field(v, "object").and_then(lookup)
-                                            && let Some(method) = field(v, "name")
-                                            && field(v, "arguments")
-                                                .is_some_and(|a| a.named_child_count() == 0)
+                                let end = a.end_byte()
+                                    + usize::from(a.has_error() && !text(a).ends_with(')'));
+                                unit.arguments.push((unit.sites.len(), start, end, ordinal));
+                            }
+                            children(a)
+                                .into_iter()
+                                .filter(|v| !v.kind().ends_with("comment"))
+                                .enumerate()
+                                .map(|(position, v)| {
+                                    if v.kind() == "method_invocation"
+                                        && let Some(receiver) = field(v, "object").and_then(lookup)
+                                        && let Some(method) = field(v, "name")
+                                        && field(v, "arguments")
+                                            .is_some_and(|a| a.named_child_count() == 0)
+                                    {
+                                        unit.nested.push((
+                                            unit.sites.len(),
+                                            position,
+                                            qualify(receiver),
+                                            text(method).to_string(),
+                                        ));
+                                    }
+                                    if !call {
+                                        return qualify(field(v, "type").map(text).unwrap_or("?"));
+                                    }
+                                    if v.kind() == "object_creation_expression"
+                                        && !unit.syntax_gap
+                                        && !ctor
+                                        && target == owner
+                                        && field(n, "object").is_none()
+                                        && v.child(0).is_some_and(|first| first.kind() == "new")
+                                        && !text(v).contains('{')
+                                        && let Some(ty) = field(v, "type")
+                                            .filter(|t| t.kind() == "type_identifier")
+                                        && let Some(imported) = imports.get(text(ty))
+                                    {
+                                        constructors.push((unit.sites.len(), position, text(ty)));
+                                        return (*imported).to_owned();
+                                    }
+                                    match v.kind() {
+                                        "decimal_integer_literal"
+                                            if text(v).ends_with(['L', 'l']) =>
                                         {
-                                            unit.nested.push((
-                                                unit.sites.len(),
-                                                position,
-                                                qualify(receiver),
-                                                text(method).to_string(),
-                                            ));
+                                            "long"
                                         }
-                                        if !call {
-                                            return qualify(
-                                                field(v, "type").map(text).unwrap_or("?"),
-                                            );
-                                        }
-                                        if v.kind() == "object_creation_expression"
-                                            && !unit.syntax_gap
-                                            && !ctor
-                                            && target == owner
-                                            && field(n, "object").is_none()
-                                            && v.child(0).is_some_and(|first| first.kind() == "new")
-                                            && !text(v).contains('{')
-                                            && let Some(ty) = field(v, "type")
-                                                .filter(|t| t.kind() == "type_identifier")
-                                            && let Some(imported) = imports.get(text(ty))
-                                        {
-                                            constructors.push((
-                                                unit.sites.len(),
-                                                position,
-                                                text(ty),
-                                            ));
-                                            return (*imported).to_owned();
-                                        }
-                                        match v.kind() {
-                                            "decimal_integer_literal"
-                                                if text(v).ends_with(['L', 'l']) =>
-                                            {
-                                                "long"
-                                            }
-                                            "decimal_integer_literal" => "int",
-                                            "string_literal" if explicit => "java.lang.String",
-                                            "string_literal" => "String",
-                                            _ => return qualify(lookup(v).unwrap_or("?")),
-                                        }
-                                        .to_owned()
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                                        "decimal_integer_literal" => "int",
+                                        "string_literal" if explicit => "java.lang.String",
+                                        "string_literal" => "String",
+                                        _ => return qualify(lookup(v).unwrap_or("?")),
+                                    }
+                                    .to_owned()
+                                })
+                                .collect::<Box<[String]>>()
+                        })
+                        .unwrap_or_default();
                     if !anonymous
                         && !ctor
                         && call

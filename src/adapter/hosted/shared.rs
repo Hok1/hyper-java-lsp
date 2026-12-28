@@ -548,7 +548,7 @@ impl Shared {
         // its rows exceed one working allowance, probe without admission.
         if (method.row_bytes <= self.store_limit
             && (!method.widen || method.row_bytes <= self.working_bytes as u64))
-            || self.working_bytes < 65536
+            || require_java_parser_budget(self.working_bytes).is_err()
         {
             // Avoid promoting a bulk SQLite scan into the interactive hot set.
             // Use full encoded row bytes as a scheduling hint, not a memory cap:
