@@ -1,5 +1,14 @@
 # The standalone binary owns project IO. The semantic library receives authorized text.
 disallowed-methods = [
+    "std::fs::File::create_new",
+    "std::fs::hard_link",
+    "std::fs::set_permissions",
+    "std::fs::DirBuilder::create",
+    "std::fs::File::set_len",
+    "std::fs::File::set_permissions",
+    "std::fs::DirEntry::metadata",
+    "std::fs::DirEntry::file_type",
+    "std::fs::File::metadata",
     "std::fs::read",
     "std::fs::read_to_string",
     "std::fs::read_dir",

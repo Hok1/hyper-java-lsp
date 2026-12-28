@@ -31,5 +31,11 @@ $manifest = cargo metadata --locked --offline --format-version 1 --no-deps | Con
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $java = @($manifest.packages | Where-Object name -eq 'hyper-java-lsp')
 if ($java.Count -ne 1 -or (Test-StorageDependency $java[0].dependencies)) { throw 'Expected one Java package with storage managed by Core' }
-cargo clippy --locked --offline --lib --all-features -j1 -- -D warnings -F clippy::disallowed_methods
-exit $LASTEXITCODE
+Test-ProviderSnippet '#[cfg(not(feature = "persistent"))] pub fn direct() { let _ = std::fs::File::create_new("ignored"); }' $true
+Test-ProviderSnippet 'pub fn links() { let _ = std::fs::hard_link("ignored", "ignored"); }' $true
+foreach ($features in @('', 'persistent', 'sources-jar', 'persistent,sources-jar')) {
+    $flags = if ($features) { @('--features', $features) } else { @() }
+    Write-Output "Java provider boundary features=[$features]"
+    cargo clippy --locked --offline --lib -j1 @flags -- -D warnings -F clippy::disallowed_methods
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
