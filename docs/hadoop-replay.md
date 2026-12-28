@@ -41,3 +41,15 @@ $log | python -B scripts/hadoop_controls.py
 [Core 候选实验](https://github.com/Hok1/hyper-lsp-core/blob/74b2105/docs/evidence/hadoop.md)的双线程冷建 14.136 秒，首次引用 2.324 秒、热引用首批 P95 186.456 ms，缺少可信代次时全文复验 759.043 ms。该实验使用旧 SDK 和隔离库。真实活动目录可在身份、长度、修改时间均不变时被改写，也可能在枚举后新增文件。候选行不能独立证明零命中或唯一目标。
 
 保留现有完整求解。只有宿主能证明同一授权下的清单及正文快照、Core 能在同一预算内存储并失效候选和明细时，才可评估生产接入。候选缺失或不可信时必须重新授权并完整求解，撤权、取消或代次失效时拒绝旧页。不得复用未验证的快照来缩短时间。
+
+## Java 方法候选覆盖验收
+
+[源码读取红测](https://github.com/Hok1/hyper-java-lsp/actions/runs/52205292550)基于 Java c2364ab8 和独立实验 Core 56b05688。12,509 个输入含 11,992 个 Java、402 个非 POM XML、115 个 POM。写入 12,394 条，重开后零提取且 459 个端点按序相同，但 5 次请求各枚举和读取 12,509 个不同文件。首定义 WorkspaceFiles::read 调用 12,516 次，合计 194,721,349 UTF-8 字节，SQLite 增量命中 12,310 次。取消探针在首定义前执行，不能把累计命中计作本次命中。此路径不具备可信就绪保证。实验 CI 预期在完整结果核对后因为全量工作而失败，不能用作生产通过证据。
+
+[固定样本入口](https://github.com/Hok1/hyper-java-lsp/blob/fcd48ea65341cacfc3ca6efab293ed181107d76d/.github/workflows/check.yml)只读公开源码。已有该清单时，执行
+```powershell
+cargo test --release --locked --offline --lib -j1 hadoop_method_coverage -- --ignored --nocapture
+```
+普通 CI 运行 `every_negative_matches_the_full_solver_input`。测试限定在 method_filter 已证明的直接方法查询。源文件仍需完整 Unit。对其余 Java 文件，定义和实现需要所有同名非调用站点，含生成访问器。引用需要所有同名站点及同 owner 类型声明。始终传播语法缺口，实现额外保留全部 parents 和 base。正命中完整解码，交给现有的可见性、重载及静态导入求解。XML 和 POM 不在该排除证明内。测试逐文件序列化再比较负向结果与生产 method_target，统计候选数量。它不证明端到端查询已经选择性读取，也不在 Java 建立长期存储。
+
+建议 Core 在同一事务内维护按角色和键反查 URI、继承边、语法缺口和未覆盖 URI 的索引。需要绑定授权域、工作树、会话、修订、配置和提取器版本。完整性凭证由宿主与 Core 校验，不能只依据 mtime、路径或本次未收到变更。查询按 URI 合并必要候选、草稿和缺行，保留原排序。没有完整性证明时保持全求解或诚实 Partial。逐文件执行 read_cached_facts 仍会读取正文，不能充当该接口。此方案尚未启用。
