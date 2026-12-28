@@ -198,7 +198,7 @@ fn inline_two_sessions() {
         Runtime::open_managed("W", ROOT, Arc::new(Budget::new(64_000_000)), &dir, 3 << 30).unwrap();
     let java = JavaFacts::install_configured(&rt, 1_000_000, "direct-test-1").unwrap();
     let s = rt.session("S").unwrap();
-    let b = rt.session("B").unwrap();
+
     let c = Cancellation::default();
     let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::new();
     docs.insert(API.into(), "interface Api {void run();}".into());
@@ -237,6 +237,7 @@ fn inline_two_sessions() {
     drop(s.facts_batch_parallel(&views, &c, 2).unwrap());
     drop(views);
     rt.release_saved(&s, s.revision(), &paths, &c).unwrap();
+    let b = rt.session("B").unwrap();
     let host = Arc::new(Event {
         docs,
         epoch: 1.into(),
