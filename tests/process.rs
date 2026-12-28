@@ -256,6 +256,22 @@ fn saved_source() {
         json!({"id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":25}}}),
     );
     let a = read();
+    // A UTF-8 scalar crosses both the old file boundary and the read chunk.
+    let padding = format!("/*{}\u{1f600}*/\r\n", "x".repeat(2 * 1024 * 1024 - 3));
+    let probe = |id, col| json!({"id":id,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":col}}});
+    for (id, decl, start) in [(4, "void newer();", 21), (5, "void  next();", 22)] {
+        let source = format!("{padding}interface Api {{ {decl} }}");
+        std::fs::write(&file, source).unwrap();
+        send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
+        send(probe(id, 25));
+        let page = read();
+        assert_eq!(page["result"][0]["range"]["start"]["line"], 1, "{page}");
+        assert_eq!(
+            page["result"][0]["range"]["start"]["character"], start,
+            "{page}"
+        );
+        assert_eq!(page["result"][0]["range"]["end"]["character"], 26, "{page}");
+    }
     send(json!({"id":3,"method":"shutdown"}));
     assert_eq!(read()["id"], 3);
     send(json!({"method":"exit"}));
