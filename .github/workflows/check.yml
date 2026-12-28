@@ -34,5 +34,5 @@ jobs:
           $env:PAIR='split'
           cargo test --release --locked --offline -j1 --features persistent --test ready_host calibrated_replacement -- --exact --nocapture
           if ($LASTEXITCODE) {exit 1}
-          $env:PAIR='four'
+          $env:PAIR='reach'
           cargo test --release --locked --offline -j1 --features persistent --test ready_host inline_two_sessions -- --exact --nocapture
