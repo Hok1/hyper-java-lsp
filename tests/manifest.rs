@@ -1477,7 +1477,7 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
         };
         let mut r = request(&h, op, 0, offset(src));
         r.document.as_mut().unwrap().uri = src.into();
-        let before = rt.cache_stats().unwrap().misses;
+        let before = java.full_extractions();
         let page = collect(&p, &h, &r, &c);
         assert_eq!(page.items.len(), 1, "{page:?}");
         assert!(page.next_cursor.is_none());
@@ -1487,12 +1487,14 @@ fn saturated_store_keeps_late_methods_and_gaps_without_serializing_every_miss() 
             assert_eq!(page.status, Status::Partial);
             assert!(!page.complete);
         }
-        let misses = rt.cache_stats().unwrap().misses - before;
+        // Core counts read-only probes as loads too. Only the full
+        // extractor constructs the v11 payload and attempts publication.
+        let loads = java.full_extractions() - before;
         // Each 48-method record includes the full declaration section.
         // Even allowing for the source and page overhead, 32 such cold
         // rows already exceed the entire 499712-byte database.
-        eprintln!("method {op} misses={misses}");
-        assert!(misses <= 32, "{op} loaded {misses} failed/cold v11 rows");
+        eprintln!("method {op} loads={loads}");
+        assert!(loads <= 32, "{op} loaded {loads} failed/cold v11 rows");
     }
 
     // After the first pass, durable hits should not promote the entire
@@ -1611,4 +1613,161 @@ fn verified_sqlite_method_targets_are_reauthorized_and_released() {
     rt.try_revoke().unwrap();
     assert!(old.read_with_facts("S", java.analysis(), IMPL, &c).is_err());
     assert_eq!(budget.in_use(), 0);
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn saturated_scan_reuses_verified_tail_without_reparsing_or_trusting_changed_content() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Inventory(String, AtomicUsize);
+    const ORIGINAL: &str = "class Z implements Api {public void run(){} }";
+    const CHANGED: &str = "class Z implements Api {public void ran(){} }";
+    impl WorkspaceFiles for Inventory {
+        fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for i in 0..48 {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                f(&format!("file:///fixture/A{i:03}.java"))?;
+            }
+            f(API)?;
+            f(IMPL)
+        }
+        fn read(&self, u: &str) -> Result<Arc<str>> {
+            match u {
+                API => Ok("interface Api {void run();}".into()),
+                IMPL => match self.1.load(Relaxed) {
+                    0 => Ok(ORIGINAL.into()),
+                    1 => Ok(CHANGED.into()),
+                    3 if self.1.swap(0, Relaxed) == 3 => Err(Error::Unavailable),
+                    _ => Err(Error::Denied),
+                },
+                u if u.starts_with("file:///fixture/A0") => Ok(self.0.as_str().into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let files = Arc::new(Inventory(
+        format!(
+            "class F {{ {} }}",
+            (0..48)
+                .map(|i| format!("int method{i}(){{return {i};}}"))
+                .collect::<String>()
+        ),
+        0.into(),
+    ));
+    let disk = Disk::new();
+    let budget = Arc::new(Budget::new(16_000_000));
+    let open = || {
+        Runtime::open_cached("W", "file:///fixture/", budget.clone(), &disk.0, 1_500_000).unwrap()
+    };
+    let c = Cancellation::default();
+    {
+        let rt = open();
+        let java = JavaFacts::install(&rt, 65536).unwrap();
+        let s = rt.session("S").unwrap();
+        let h = s.handle_with_files(files.clone());
+        h.file_facts("S", java.analysis(), IMPL, &c).unwrap();
+        assert_eq!(rt.cache_stats().unwrap().writes, 1);
+    }
+    assert_eq!(budget.in_use(), 0);
+    let rt = open();
+    let java = JavaFacts::install(&rt, 65536).unwrap();
+    let s = rt.session("S").unwrap();
+    let run = |session: Arc<hyper_lsp_core::shared::Session>, id: &str| {
+        let p = java.provider_with_files(session, files.clone());
+        let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+        let mut r = request(&h, "implementation", 0, 20);
+        r.session_id = id.into();
+        collect(&p, &h, &r, &c)
+    };
+    let query = || run(s.clone(), "S");
+    let assert_empty = |page: Page| {
+        assert!(
+            page.status == Status::Ok
+                && page.complete
+                && page.items.is_empty()
+                && page.next_cursor.is_none(),
+            "{page:?}"
+        );
+    };
+    let page = query();
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].uri, IMPL);
+    let stats = rt.cache_stats().unwrap();
+    let parses = java.parses();
+    println!(
+        "TAIL parses={parses} hits={} misses={} writes={} live={}",
+        stats.hits,
+        stats.misses,
+        stats.writes,
+        budget.in_use()
+    );
+    assert_eq!(ORIGINAL.len(), CHANGED.len());
+    files.1.store(1, Relaxed);
+    assert_empty(query());
+    files.1.store(0, Relaxed);
+    let old = s.handle_with_files(files.clone());
+    {
+        let held = old
+            .reserve(16_000_000 - budget.in_use() - ORIGINAL.len())
+            .unwrap();
+        let pair = old
+            .read_cached_facts("S", java.analysis(), IMPL, &c)
+            .unwrap();
+        assert_eq!(&*pair.snapshot.text, ORIGINAL);
+        assert!(pair.facts.is_none());
+        drop((pair, held));
+    }
+    let second = rt.session("B").unwrap();
+    for (id, text) in [
+        ("S", CHANGED),
+        ("B", "class Z implements Api {public void run(){ } }"),
+    ] {
+        rt.apply(&[Change::Edit {
+            session: id.into(),
+            document: Document {
+                uri: IMPL.into(),
+                version: 2,
+            },
+            text: text.into(),
+        }])
+        .unwrap();
+    }
+    assert!(matches!(
+        old.read_cached_facts("S", java.analysis(), IMPL, &c),
+        Err(Error::Stale)
+    ));
+    assert_empty(query());
+    assert_eq!(run(second.clone(), "B").items[0].uri, IMPL);
+    rt.apply(&[Change::Close {
+        session: "S".into(),
+        uri: IMPL.into(),
+    }])
+    .unwrap();
+    assert_eq!(query().items[0].uri, IMPL);
+    rt.apply(&[Change::Close {
+        session: "B".into(),
+        uri: IMPL.into(),
+    }])
+    .unwrap();
+    files.1.store(3, Relaxed);
+    let unavailable = query();
+    assert!(
+        unavailable.items.is_empty() && !unavailable.complete && unavailable.status != Status::Ok,
+        "{unavailable:?}"
+    );
+    files.1.store(2, Relaxed);
+    let denied = query();
+    assert!(
+        denied.items.is_empty() && !denied.complete && denied.status != Status::Ok,
+        "{denied:?}"
+    );
+    rt.try_revoke().unwrap();
+    assert_eq!(budget.in_use(), 0);
+    assert_eq!(
+        parses, 49,
+        "only the 48 new files and Api.java need parsing"
+    );
+    assert_eq!(stats.hits, 1, "Z.java was persisted before reopening");
 }
