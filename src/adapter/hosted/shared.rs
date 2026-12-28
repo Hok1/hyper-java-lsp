@@ -544,13 +544,15 @@ impl Shared {
         method: &mut super::MethodScan,
         parser: &mut tree_sitter::Parser,
     ) -> Result<Unit> {
-        if method.row_bytes <= self.store_limit || self.working_bytes < 65536 {
-            // Bulk argument graphs on memory-only runtimes use the one-shot
-            // Core path after one allowance. SQLite-only probes are unavailable
-            // there. All rows still undergo authorization and extraction.
-            let section = if (self.store_limit != u64::MAX || method.widen)
-                && method.row_bytes >= self.working_bytes as u64
-            {
+        // For a memory-only manifest the one-shot tail cannot retain or
+        // retrieve these rows. Parse its authorized snapshot directly instead
+        // of encoding a Unit, declarations and routes then decoding just Unit.
+        let bulk = method.row_bytes >= self.working_bytes as u64;
+        let transient = self.store_limit == u64::MAX && method.widen && bulk;
+        if (method.row_bytes <= self.store_limit && !transient)
+            || require_java_parser_budget(self.working_bytes).is_err()
+        {
+            let section = if self.store_limit != u64::MAX && bulk {
                 Section::Scan
             } else {
                 Section::Unit
@@ -571,18 +573,31 @@ impl Shared {
             return Err(Error::Cancelled);
         }
         let _work = h.reserve(self.working_bytes)?;
-        // A full database can still contain this URI. Probe without publishing
-        // or admitting a hot slot, and keep the source lease through parsing.
-        // Unavailable can indicate an I/O failure. Only a successful probe
-        // without facts authorizes the fallback, never a second source read.
-        let cached = h.read_cached_facts(&r.session_id, &self.analysis, uri, c)?;
-        let snap = &cached.snapshot;
+        let cached;
+        let source;
+        let _lease;
+        let snap = if transient {
+            source = h.read(&r.session_id, uri)?;
+            _lease = h.reserve(source.text.len())?;
+            &source
+        } else {
+            // A full database may still have a hit. Never treat a failed
+            // probe as permission to reread or bypass the persistent host.
+            cached = h.read_cached_facts(&r.session_id, &self.analysis, uri, c)?;
+            if cached.snapshot.revision != r.revision {
+                return Err(Error::Stale);
+            }
+            if let Some(hit) = &cached.facts {
+                let unit = Self::section(hit.as_slice(), Section::Unit)?;
+                return method_row(unit, method, r.operation);
+            }
+            &cached.snapshot
+        };
         if snap.revision != r.revision {
             return Err(Error::Stale);
         }
-        if let Some(hit) = &cached.facts {
-            let unit = Self::section(hit.as_slice(), Section::Unit)?;
-            return method_row(unit, method, r.operation);
+        if c.cancelled() {
+            return Err(Error::Cancelled);
         }
         self.parses.fetch_add(1, Ordering::Relaxed);
         let tree = parser
