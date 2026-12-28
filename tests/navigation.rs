@@ -35,7 +35,11 @@ fn overload() {
     let mut f = fixture();
     f["documents"]["Api.java"] =
         json!("interface Api { void run(Long id); void run(List<Long> ids); }");
-    for (arg, count, status) in [("1L", 1, "ok"), ("unknown", 2, "partial")] {
+    for (arg, count, status) in [
+        ("1L", 1, "ok"),
+        ("unknown", 2, "partial"),
+        ("null", 2, "partial"),
+    ] {
         f["documents"]["Caller.java"] = json!(format!(
             "class Caller {{ Api api; void go(){{ api.run({arg}); }} }}"
         ));
@@ -319,12 +323,18 @@ fn subtype_argument_definition() {
             "void refreshQueues(Left request); void refreshQueues(Right request);",
             2,
         ),
+        (
+            "extends Child implements Left { <Child> void other(){} } //",
+            "void refreshQueues(Left request); void refreshQueues(Child request);",
+            1,
+        ),
         ("implements Left", "void refreshQueues(Right request);", 0),
     ] {
         f["documents"] = json!({"Caller.java":caller,"Api.java":format!("package p; public interface Api {{ {methods} }}"),"Request.java":"package p; public class Request {}","Impl.java":format!("package p; public class Impl {parents} {{}}")});
         if parents != "extends Request" {
-            f["documents"]["Types.java"] =
-                json!("package p; class Mid extends Request {} interface Left{} interface Right{}");
+            f["documents"]["Types.java"] = json!(
+                "package p; class Mid extends Request {} interface Left{} interface Right{} class Child implements Left {}"
+            );
         }
         let p = create_provider("W1", 7, "file:///fixture/", &f["documents"]).unwrap();
         let page = p.query(&f["request"]);

@@ -83,12 +83,14 @@ impl WorkspaceFiles for Event {
             r#"package p; class Outer{ interface Factory{} }"# => {
                 "882d7a84a78f6f99e8a617cfaf543defbdf94bb3ddea71293e58e71068aea563"
             }
-            "class Parent {}" => "5fbf02ba5472e761a9781083d6b5133cfc1fdc653aaf135ed9ec3aea768503eb",
-            "class Child extends Parent {}" => {
-                "9709d23df1672d91e3803d7062cef412eca2c999df580be99f9e41cc23365dff"
+            "interface Parent {}" => {
+                "4a832ffa17d16a873b705b67705a8409419a86de8cabc09f8305cb17255f819a"
             }
-            "class Concrete extends Child {}" => {
-                "67aac0dc04796f60db408f31595678459458a90203f6aae284ca41afd3247588"
+            "class Child implements Parent {}" => {
+                "9f52bdfc48096a213a560c203f1534a892cce3963804d1582825047378e352ad"
+            }
+            "class Concrete extends Child implements Parent { <Child> void other(){} }" => {
+                "c77421b3b51413f345e0ea2a6c8286ea1faffae1d1a538becf85d6225cea3444"
             }
             "interface Contract { void apply(Parent p); void apply(Child c); <Child> void other(); }" => {
                 "dbf4f9683c17c33cd46aee25a698e5b48b5b10dc3b7554dbda00323f15f139ea"
@@ -693,14 +695,14 @@ fn parameterized_navigation() {
     for (uri, body) in PARAM {
         docs.insert(uri.into(), body.into());
     }
-    docs.insert(format!("{ROOT}Parent.java"), "class Parent {}".into());
+    docs.insert(format!("{ROOT}Parent.java"), "interface Parent {}".into());
     docs.insert(
         format!("{ROOT}Child.java"),
-        "class Child extends Parent {}".into(),
+        "class Child implements Parent {}".into(),
     );
     docs.insert(
         format!("{ROOT}Concrete.java"),
-        "class Concrete extends Child {}".into(),
+        "class Concrete extends Child implements Parent { <Child> void other(){} }".into(),
     );
     docs.insert(
         format!("{ROOT}Contract.java"),
