@@ -919,3 +919,75 @@ fn verified_relations_match_full_generic_bounds_covariance_and_nested_blockers()
         }
     }
 }
+#[test]
+fn foreground_structure_before_index_survives_reopen() {
+    use hyper_lsp_core::hosted::Hosted;
+    let dir = super::Cache::new();
+    let c = Cancellation::default();
+    let docs: BTreeMap<String, Arc<str>> = BTreeMap::from([
+        (API.into(), "interface Api {void run();}".into()),
+        (USAGE.into(), CALL.into()),
+        (Y.into(), "// unrelated".into()),
+    ]);
+    {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        rt.apply(
+            &docs
+                .iter()
+                .map(|(uri, text)| Change::Saved {
+                    uri: uri.clone(),
+                    text: text.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let p = java.provider(s);
+        let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        for uri in docs.keys() {
+            let q = v.query(
+                "outline",
+                Document {
+                    uri: uri.clone(),
+                    version: 1,
+                },
+                None,
+                20,
+            );
+            let page = v.structure(&q, &c);
+            assert_eq!(page.status, Status::Ok, "{uri} {page:?}");
+        }
+        assert_eq!(java.parses(), docs.len());
+        assert_eq!(rt.cache_stats().unwrap().writes, 3);
+    }
+    // No background batch. Event rejects any body read of the unrelated file.
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let host = Arc::new(Event {
+        docs,
+        epoch: 1.into(),
+        calls: 0.into(),
+        visits: 0.into(),
+    });
+    let mut p = java.provider_with_files(rt.session("S").unwrap(), host.clone());
+    let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+    assert!(p.prepare_navigation("S", &c).unwrap());
+    host.visits.store(0, Relaxed);
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "contract":"H1","workspaceId":"W","sessionId":"S","requestId":"after-reopen",
+        "revision":h.revision(),"operation":"definition","document":{"uri":USAGE,"version":1},
+        "position":{"line":0,"character":CALL.find("run").unwrap()},"limit":1
+    }))
+    .unwrap();
+    let page = collect(&p, &h, &request, &c);
+    assert!(page.complete && page.next_cursor.is_none(), "{page:?}");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].uri, API);
+    assert_eq!(page.items[0].range.start.character, 20);
+    assert_eq!(page.items[0].confidence, Confidence::Exact);
+    assert_eq!(java.parses(), 0);
+    assert_eq!(host.visits.load(Relaxed), 0);
+    assert_eq!(rt.cache_stats().unwrap().writes, 0);
+}
