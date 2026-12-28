@@ -295,6 +295,16 @@ impl JavaProvider {
                 if !supported(uri) {
                     continue;
                 }
+                if manifest
+                    && !route_only
+                    && uri.ends_with(".xml")
+                    && !uri.ends_with("/pom.xml")
+                    && let Some(shared) = &self.shared
+                {
+                    let unit = shared.mapper_unit(h, r, uri, c)?;
+                    accept(&mut files, uri, unit, &mut method)?;
+                    continue;
+                }
                 // Core reauthorizes nonresident text with each fact read. Read
                 // separate snapshots only for version checks and text consumers.
                 if manifest

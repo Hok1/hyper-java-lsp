@@ -43,6 +43,8 @@ pub struct JavaFacts {
     working_bytes: usize,
     store_limit: u64,
     analysis: Analysis,
+    mapper_analysis: Analysis,
+    mapper_calls: Arc<AtomicUsize>,
     parses: Arc<AtomicUsize>,
 }
 impl JavaFacts {
@@ -125,6 +127,27 @@ impl JavaFacts {
             drop(unit);
             serde_json::to_writer(out, &file).map_err(|_| Error::Invalid)
         })?;
+        let mapper_analysis = Analysis {
+            provider: "java-mybatis".into(),
+            version: 1,
+            config: analysis.config.clone(),
+        };
+        let mapper_calls = Arc::new(AtomicUsize::new(0));
+        let xml_calls = mapper_calls.clone();
+        rt.install_elastic(mapper_analysis.clone(), move |uri, text, c, out| {
+            if !uri.ends_with(".xml") || uri.ends_with("/pom.xml") {
+                return Err(Error::Invalid);
+            }
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let _work = out.scratch(working_bytes)?;
+            xml_calls.fetch_add(1, Ordering::Relaxed);
+            let row = crate::mybatis::MapperFacts::extract(text);
+            let size = Count(0, c).through(&row)?;
+            out.reserve_output(size as usize)?;
+            serde_json::to_writer(out, &row).map_err(|_| Error::Invalid)
+        })?;
         // Capacity is a scheduling hint only. No runtime or source is retained.
         #[cfg(all(windows, feature = "persistent"))]
         let store_limit = rt
@@ -138,12 +161,21 @@ impl JavaFacts {
         Ok(Self {
             store_limit,
             analysis,
+            mapper_analysis,
+            mapper_calls,
             parses,
             working_bytes,
         })
     }
     pub fn analysis(&self) -> &Analysis {
         &self.analysis
+    }
+    /// Saved non-POM XML views for the host's existing facts_batch pipeline.
+    pub fn mapper_analysis(&self) -> &Analysis {
+        &self.mapper_analysis
+    }
+    pub fn mapper_extractions(&self) -> usize {
+        self.mapper_calls.load(Ordering::Relaxed)
     }
     pub fn parses(&self) -> usize {
         self.parses.load(Ordering::Relaxed)
@@ -168,6 +200,8 @@ impl JavaFacts {
             generation: super::generation(),
             session,
             analysis: self.analysis.clone(),
+            mapper_analysis: self.mapper_analysis.clone(),
+            mapper_calls: self.mapper_calls.clone(),
         });
         p
     }
@@ -179,6 +213,8 @@ pub(super) struct Shared {
     pub(super) generation: u64,
     session: Arc<Session>,
     analysis: Analysis,
+    mapper_analysis: Analysis,
+    mapper_calls: Arc<AtomicUsize>,
 }
 enum Section {
     Routes,
@@ -293,6 +329,45 @@ impl Shared {
             |bytes, _| Ok(views::decode_page(bytes, q, c)),
         )
         .map_err(super::status)?
+    }
+    pub(super) fn mapper_unit(
+        &self,
+        h: &Handle,
+        r: &hyper_lsp_core::Request,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<Unit> {
+        let pair = match h.read_with_facts(&r.session_id, &self.mapper_analysis, uri, c) {
+            Ok(pair) => pair,
+            Err(Error::BudgetExceeded) => {
+                let snap = h.read(&r.session_id, uri)?;
+                let _source = h.reserve(snap.text.len())?;
+                let _work = h.reserve(self.working_bytes)?;
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if snap.revision != r.revision
+                    || r.document
+                        .as_ref()
+                        .is_some_and(|d| d.uri == uri && d.version != snap.version)
+                {
+                    return Err(Error::Stale);
+                }
+                self.mapper_calls.fetch_add(1, Ordering::Relaxed);
+                return Ok(crate::mybatis::mapper(&snap.text));
+            }
+            Err(e) => return Err(e),
+        };
+        if pair.snapshot.revision != r.revision
+            || r.document
+                .as_ref()
+                .is_some_and(|d| d.uri == uri && d.version != pair.snapshot.version)
+        {
+            return Err(Error::Stale);
+        }
+        let row: crate::mybatis::MapperFacts =
+            serde_json::from_slice(pair.facts.as_slice()).map_err(|_| Error::Invalid)?;
+        Ok(row.into_unit())
     }
     pub(super) fn route_unit(
         &self,
