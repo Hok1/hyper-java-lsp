@@ -106,5 +106,25 @@
     "basis": "Core candidate generations invalidate on writes",
     "effect": "Read cached Java and mapper rows or parse the same authorized snapshot without publishing",
     "boundary": "tests/support/navigation.rs independent_producer_fences covers a file missing from durable facts"
+  },
+  {
+    "rule": "navigation.relation.draft",
+    "path": "src/adapter/hosted/views/candidates.rs",
+    "statement": ".filter(|u| u.ends_with(\".java\"))",
+    "scope": "Windows prepared Hosted relation draft",
+    "unit": "file role by URI suffix",
+    "basis": "Same Java-only nominal type graph as existing Hosted relations",
+    "effect": "Retain Java declarations and overlays for relation resolution. Mapper entries remain in H1.",
+    "boundary": "tests/support/navigation.rs parameterized_navigation"
+  },
+  {
+    "rule": "navigation.relation.file",
+    "path": "src/adapter/hosted/views/candidates.rs",
+    "statement": "if u.ends_with(\".java\") {",
+    "scope": "Windows prepared Hosted relation file",
+    "unit": "file role by URI suffix",
+    "basis": "Same Java-only nominal type graph as existing Hosted relations",
+    "effect": "Retain Java declarations and overlays for relation resolution. Mapper entries remain in H1.",
+    "boundary": "tests/support/navigation.rs parameterized_navigation"
   }
 ]

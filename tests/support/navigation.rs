@@ -59,6 +59,30 @@ impl WorkspaceFiles for Event {
             r#"class Usage { void use(Api a){ a.pick(1); a.pick("s"); } }"# => {
                 "73eb44b7121f788858a40f7cef78ee2ec15c5f9fdd79c52007302360d244e6d8"
             }
+            r#"package p; interface Factory<T extends Number>{ Root make(T id); }"# => {
+                "92b920c21ba8cf206e23b0617d157be0a3d843356605b39e02c9b499e386748e"
+            }
+            r#"package p; abstract class Bridge<X extends Number> implements Factory<X>{}"# => {
+                "5908cd750d8b33154fa65ba17d203bd0c872c2c4eea311d20957b534172c69d0"
+            }
+            r#"package p; class Good extends Bridge<Long>{public Leaf make(Long id){return null;} public Leaf make(String id){return null;}}"# => {
+                "be46c26e2f28572267f7cd37ae471c384d8cc7bbece63de66e6692f2a09d657c"
+            }
+            r#"package p; class Root{}"# => {
+                "a1d853f9b52cb215094c65bbc5ea092d8315ad4b1b41213351904cd12079712c"
+            }
+            r#"package p; class Leaf extends Middle{}"# => {
+                "fba8b9f02e18794f225e7eeb6a425dd6f4e513383654befb0026dc21242a5490"
+            }
+            r#"package p; class Middle extends Root{}"# => {
+                "88deafd4efb6c665ba7b1f95ba2c71aea7865e2032f87cb44fa5a5d51a6e7fd2"
+            }
+            r#"package p; class Bad implements Factory<String>{public Root make(String id){return null;}}"# => {
+                "3b2846640ef4b4bc822c6e9b61107c23fd8f73301c7347b3f2e65a106afab6ac"
+            }
+            r#"package p; class Outer{ interface Factory{} }"# => {
+                "882d7a84a78f6f99e8a617cfaf543defbdf94bb3ddea71293e58e71068aea563"
+            }
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -269,6 +293,25 @@ fn calibrated_replacement() {
             }
         }
         assert_eq!(items, expected, "{event}");
+        let view = hyper_lsp_core::hosted::Hosted::new(&h, id, &|| 1, Some(&p));
+        let mut request = view.query("arrows", q.document.clone().unwrap(), None, 1);
+        let mut arrows = Vec::new();
+        loop {
+            let page = view.relations(&request, &c);
+            assert_eq!(page.status, Status::Partial, "{event} {page:?}");
+            arrows.extend(
+                page.items
+                    .iter()
+                    .filter(|x| x.kind == hyper_lsp_core::hosted::RelationKind::OverriddenBy)
+                    .map(|x| x.target.document.uri.clone()),
+            );
+            let Some(next) = page.next_query("next") else {
+                break;
+            };
+            request = next;
+        }
+        arrows.sort();
+        assert_eq!(arrows, expected, "{event}");
         q.operation = Operation::Definition;
         let mapped = collect(&p, &h, &q, &c);
         assert_eq!(mapped.items.len(), 1, "{event} {mapped:?}");
@@ -701,6 +744,128 @@ fn parameterized_navigation() {
             assert_eq!(page.items[0].range.start.character as usize, at(dst));
         }
     }
+    let v = hyper_lsp_core::hosted::Hosted::new(&h, "S", &|| 1, Some(&p));
+    let query = v.query(
+        "relations",
+        Document {
+            uri: API.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let page = v.relations(&query, &c);
+    assert!(!page.complete);
+    assert_eq!(page.items.len(), 4, "{page:?}");
+    for offset in host.docs[API]
+        .match_indices("pick")
+        .zip(host.docs[Z].match_indices("pick"))
+    {
+        assert!(
+            page.items.iter().any(
+                |x| x.source.selection.start.character as usize == offset.0.0
+                    && x.target.document.uri == Z
+                    && x.target.selection.start.character as usize == offset.1.0
+            )
+        );
+    }
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(v.relations(&query, &cancelled).status, Status::Cancelled);
+    host.epoch.store(0, Relaxed);
+    let stale = v.relations(&query, &c);
+    assert!(stale.items.is_empty());
+    assert_eq!(stale.status, Status::Stale);
     assert_eq!(java.parses(), before);
     assert_eq!(host.visits.load(Relaxed), 0);
+}
+
+#[test]
+fn verified_relations_match_full_generic_bounds_covariance_and_nested_blockers() {
+    use hyper_lsp_core::hosted::{Hosted, RelationKind};
+    let sources = [
+        "package p; interface Factory<T extends Number>{ Root make(T id); }",
+        "package p; abstract class Bridge<X extends Number> implements Factory<X>{}",
+        "package p; class Good extends Bridge<Long>{public Leaf make(Long id){return null;} public Leaf make(String id){return null;}}",
+        "package p; class Root{}",
+        "package p; class Leaf extends Middle{}",
+        "package p; class Middle extends Root{}",
+        "package p; class Bad implements Factory<String>{public Root make(String id){return null;}}",
+        "package p; class Outer{ interface Factory{} }",
+    ];
+    for blocker in [false, true] {
+        let dir = super::Cache::new();
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        let c = Cancellation::default();
+        let mut docs = BTreeMap::new();
+        for (i, src) in sources.iter().enumerate() {
+            if !blocker && i + 1 == sources.len() {
+                continue;
+            }
+            let uri = format!("{ROOT}Type{i}.java");
+            rt.apply(&[Change::Saved {
+                uri: uri.clone(),
+                text: Arc::from(*src),
+            }])
+            .unwrap();
+            drop(
+                s.facts_batch(&[s.view(java.analysis(), &uri).unwrap()], &c)
+                    .unwrap(),
+            );
+            rt.release_saved(&s, s.revision(), &[uri.as_str()], &c)
+                .unwrap();
+            docs.insert(uri, Arc::from(*src));
+        }
+        let host = Arc::new(Event {
+            docs,
+            epoch: 1.into(),
+            calls: 0.into(),
+            visits: 0.into(),
+        });
+        let mut oracle = Vec::new();
+        for indexed in [false, true] {
+            let mut p = java.provider_with_files(s.clone(), host.clone());
+            let h = p.attach("W", serde_json::Value::Null, 1_000_000).unwrap();
+            if indexed {
+                assert!(p.prepare_navigation("S", &c).unwrap());
+            }
+            host.visits.store(0, Relaxed);
+            let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+            let mut rows = Vec::new();
+            for i in [0, 2] {
+                let q = v.query(
+                    "links",
+                    Document {
+                        uri: format!("{ROOT}Type{i}.java"),
+                        version: 1,
+                    },
+                    None,
+                    20,
+                );
+                let page = v.relations(&q, &c);
+                assert_eq!(page.status, Status::Partial, "{page:?}");
+                assert!(page.next_query("more").is_none());
+                assert_eq!(
+                    page.items
+                        .iter()
+                        .filter(|x| matches!(
+                            x.kind,
+                            RelationKind::OverriddenBy | RelationKind::Override
+                        ))
+                        .count(),
+                    usize::from(!blocker),
+                    "{page:?}"
+                );
+                rows.push(format!("{:?}", page.items));
+            }
+            if indexed {
+                assert_eq!(host.visits.load(Relaxed), 0);
+                assert_eq!(rows, oracle);
+            } else {
+                oracle = rows;
+            }
+        }
+    }
 }

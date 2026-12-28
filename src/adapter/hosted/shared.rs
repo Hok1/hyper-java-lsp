@@ -66,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct2:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -93,10 +93,6 @@ impl JavaFacts {
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
-            #[cfg(all(windows, feature = "persistent"))]
-            if out.wants_candidate_keys() {
-                out.candidate_keys(&inline_keys(&unit)?)?;
-            }
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -120,6 +116,10 @@ impl JavaFacts {
             })?;
             #[cfg(test)]
             drop(decl_timer);
+            #[cfg(all(windows, feature = "persistent"))]
+            if out.wants_candidate_keys() {
+                out.candidate_keys(&inline_keys(&unit, &file)?)?;
+            }
             drop(tree);
             // Separate sections so a structure query never needs to materialize a Unit.
             #[cfg(test)]
@@ -142,7 +142,9 @@ impl JavaFacts {
         let mapper_analysis = Analysis {
             provider: "java-mybatis".into(),
             version: 1,
-            config: analysis.config.clone(),
+            // Hosted keys only changed on Java sources. Preserve the existing
+            // Mapper partition, including its user configuration suffix.
+            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
         };
         let mapper_calls = Arc::new(AtomicUsize::new(0));
         let xml_calls = mapper_calls.clone();
@@ -418,6 +420,42 @@ impl Shared {
     // A first access to an unprojected file must not publish facts and
     // invalidate the very proof driving this request. The same authorized
     // snapshot is also the source for an overlay or a persistent miss.
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(super) fn selected_declarations(
+        &self,
+        h: &Handle,
+        scope: &hyper_lsp_core::hosted::Scope,
+        uri: &str,
+        c: &Cancellation,
+    ) -> Result<views::File> {
+        // A miss must not publish into the generation this query is reading.
+        let pair = h.read_cached_facts(&scope.session_id, &self.analysis, uri, c)?;
+        let snap = &pair.snapshot;
+        if snap.revision != scope.revision
+            || (uri == scope.document.uri && snap.version != scope.document.version)
+        {
+            return Err(Error::Stale);
+        }
+        let doc = Document {
+            uri: uri.into(),
+            version: snap.version,
+        };
+        if let Some(hit) = pair.facts {
+            let data = Self::section(hit.as_slice(), Section::Declarations)?;
+            let file: views::File = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+            return Ok(file.bind(doc));
+        }
+        require_java_parser_budget(self.working_bytes)?;
+        let _work = h.reserve(self.working_bytes)?;
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        views::parse(doc, &snap.text, c).map_err(|_| {
+            if c.cancelled() {
+                Error::Cancelled
+            } else {
+                Error::Invalid
+            }
+        })
+    }
     #[cfg(all(windows, feature = "persistent"))]
     pub(super) fn selected_unit(
         &self,
@@ -715,7 +753,7 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
 // the full solver. Authoritative text, member overloads and parents are
 // resolved by the existing Java Provider from the returned candidates.
 #[cfg(all(windows, feature = "persistent"))]
-fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
+fn inline_keys(unit: &Unit, file: &views::File) -> Result<Vec<String>> {
     if unit.syntax_gap {
         return Ok(vec!["*".into()]);
     }
@@ -740,5 +778,6 @@ fn inline_keys(unit: &Unit) -> Result<Vec<String>> {
     for parent in unit.parents.values().flatten().chain(unit.base.values()) {
         keys.insert(format!("P/{parent}"));
     }
+    file.relation_keys(&mut keys);
     Ok(keys.into_iter().collect())
 }

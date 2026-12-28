@@ -6,7 +6,7 @@ use super::{
 };
 use hyper_lsp_core::shared::{Analysis, CandidateQuery, CandidateScope};
 pub(super) struct Prepared {
-    java: CandidateScope,
+    pub(super) java: CandidateScope,
     mapper: Option<MapperFilter>,
 }
 struct MapperFilter {
