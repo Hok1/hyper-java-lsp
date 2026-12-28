@@ -1,0 +1,50 @@
+[
+  {
+    "rule": "stdio.save.chunk",
+    "scope": "src/lsp.rs saved_source",
+    "unit": "65536 bytes per read",
+    "basis": "Internal transfer buffer, not a document limit",
+    "effect": "Continue to EOF and validate UTF-8 and current source before accepting",
+    "boundary": "tests/process.rs saved_source: emoji split across reads and same-length replacement"
+  },
+  {
+    "rule": "stdio.initial.sources",
+    "scope": "src/main.rs standalone initialization",
+    "unit": "16 MiB cumulative and 2 MiB per file",
+    "basis": "Legacy implementation, removal approved, not a product requirement",
+    "effect": "Current CLI may return budgetExceeded before serving requests",
+    "boundary": "Pending replacement tests above both thresholds. didSave coverage alone does not exercise initialization"
+  },
+  {
+    "rule": "stdio.input.frame",
+    "scope": "src/lsp.rs input",
+    "unit": "4 MiB per frame",
+    "basis": "Legacy allocation guard, bounded streaming replacement approved",
+    "effect": "Current reader rejects a larger Content-Length",
+    "boundary": "Pending large valid frame, malformed length, truncation and disconnect"
+  },
+  {
+    "rule": "maven.property",
+    "scope": "src/maven.rs expand",
+    "unit": "16 rounds or 4096 combined bytes",
+    "basis": "Legacy expansion guard, cycle-aware replacement approved",
+    "effect": "A valid deep expansion may remain unresolved",
+    "boundary": "Pending deep valid expansion and cyclic properties"
+  },
+  {
+    "rule": "java.generic",
+    "scope": "src/java.rs and src/adapter/hosted/views.rs",
+    "unit": "4096 bytes in type substitution paths",
+    "basis": "Legacy expansion guard, replacement approved",
+    "effect": "May skip provable inherited types",
+    "boundary": "Pending long legal substitution, cycles, ambiguous types"
+  },
+  {
+    "rule": "java.location.pages",
+    "scope": "src/lsp.rs result paging",
+    "unit": "200 locations per page",
+    "basis": "H1 transport batch",
+    "effect": "Continue through all cursors and reject failed delivery",
+    "boundary": "tests/process.rs stdio_references_keep_the_tail_across_ten_thousand_locations"
+  }
+]

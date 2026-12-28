@@ -7,6 +7,29 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Hok1/hyper-lsp-core
+          ref: 33602479b93b8792352de2c1fd1e811d7504bbd7
+          sparse-checkout: tools/architecture
+          path: target/contract
+          persist-credentials: false
+      - name: Shared architecture controls
+        run: python -B target/contract/tools/architecture/test_gate.py
+      - name: Verify Java rule changes
+        shell: pwsh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if (!$env:BASE -or $env:BASE -match '^0+$') {
+            $env:BASE = git merge-base HEAD origin/main
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          if ($env:BASE -notmatch '^[0-9a-f]{40}$') { throw 'Missing base for policy diff' }
+          python -B target/contract/tools/architecture/check_rules.py $env:BASE
       - run: rustup show
       - run: cargo fetch --locked
       - name: Verify single locked Core for Windows
