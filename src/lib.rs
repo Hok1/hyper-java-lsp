@@ -216,7 +216,7 @@ impl Unit {
     }
 }
 
-// Only Java units use this in-memory codec. Do not intern arbitrary decoded strings.
+// Only decode known Java and MyBatis site kinds. Never intern arbitrary strings.
 type SiteKind = &'static str;
 fn java_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
     let k = String::deserialize(d)?;
@@ -231,6 +231,9 @@ fn java_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::
         "method",
         "type",
         "property",
+        "sql",
+        "statement",
+        "resultMap",
     ]
     .into_iter()
     .find(|s| *s == k)
