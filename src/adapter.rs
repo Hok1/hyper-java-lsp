@@ -12,6 +12,34 @@ fn masked(unit: &Unit, name: &str) -> bool {
         .iter()
         .any(|m| m == name.rsplit('.').next().unwrap_or(name))
 }
+fn can_widen(hit: &Site, source: &Unit) -> bool {
+    hit.call
+        && hit.kind == "method"
+        && !hit.args.iter().any(|a| a == "?" || masked(source, a))
+        && hit.args.iter().any(|a| {
+            !matches!(
+                a.as_str(),
+                "int"
+                    | "long"
+                    | "short"
+                    | "byte"
+                    | "boolean"
+                    | "float"
+                    | "double"
+                    | "char"
+                    | "String"
+                    | "Long"
+                    | "Integer"
+                    | "Boolean"
+                    | "Short"
+                    | "Character"
+                    | "Double"
+                    | "Float"
+                    | "Byte"
+                    | "Object"
+            )
+        })
+}
 impl Nominal<'_> {
     fn narrower(&self, sub: &str, sup: &str) -> bool {
         if sub == sup {
@@ -882,12 +910,7 @@ impl Provider {
             }
             let origin = r["document"]["uri"].as_str().unwrap();
             let mut nominal = Nominal::default();
-            if r["operation"] == "definition"
-                && hit.call
-                && hit.kind == "method"
-                && !hit.args.is_empty()
-                && !hit.args.iter().any(|a| a == "?" || masked(source, a))
-            {
+            if r["operation"] == "definition" && can_widen(hit, source) {
                 for (uri, u) in visible() {
                     if cancel() {
                         return stop("cancelled");

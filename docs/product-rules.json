@@ -146,5 +146,15 @@
     "basis": "H1 unique static proof required for exact dispatch",
     "effect": "Start with no assumed edges. Preserve competing targets as partial rather than choosing by order.",
     "boundary": "tests/navigation.rs subtype_argument_definition"
+  },
+  {
+    "rule": "navigation.argument.parents",
+    "path": "src/adapter/hosted/selection.rs",
+    "statement": "for uri in selected.into_iter().filter(|u| u.ends_with(\".java\")) {",
+    "scope": "Java argument inheritance",
+    "unit": "source role",
+    "basis": "Only Java declares nominal argument edges",
+    "effect": "Other inputs remain in normal Maven and Mapper routing",
+    "boundary": "tests/support/navigation.rs parameterized_navigation"
   }
 ]

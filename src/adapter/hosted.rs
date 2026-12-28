@@ -301,7 +301,7 @@ impl JavaProvider {
                             &m.name,
                             &m.owner,
                             r.operation,
-                            !m.zero_arg && r.operation == Operation::Definition,
+                            m.widen && r.operation == Operation::Definition,
                         ) {
                             files.insert(uri.to_owned(), target);
                         }
@@ -450,6 +450,7 @@ struct MethodScan {
     name: String,
     owner: Arc<str>,
     zero_arg: bool,
+    widen: bool,
     row_bytes: u64,
 }
 impl MethodScan {
@@ -485,6 +486,7 @@ fn method_filter(r: &Request, source: &Unit) -> Option<MethodScan> {
         name: hit.name.clone(),
         owner: hit.owner.clone(),
         zero_arg: hit.args.is_empty(),
+        widen: super::can_widen(hit, source),
         row_bytes: 0,
     })
 }
@@ -916,6 +918,7 @@ mod projection_tests {
             name: "getTime".into(),
             owner: "p.Clock".into(),
             zero_arg: true,
+            widen: false,
             row_bytes: 0,
         };
         let unrelated = "/** @return duration */ @Deprecated class D { @Override public String toString(){return \"d\";} }";

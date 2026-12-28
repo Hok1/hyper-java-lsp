@@ -488,7 +488,7 @@ impl Shared {
             }
             let data = Self::section(hit.as_slice(), Section::Unit)?;
             return match method {
-                Some(m) if m.zero_arg || r.operation != hyper_lsp_core::Operation::Definition => {
+                Some(m) if !m.widen || r.operation != hyper_lsp_core::Operation::Definition => {
                     method_row(data, m, r.operation)
                 }
                 _ => serde_json::from_slice(data).map_err(|_| Error::Invalid),
@@ -714,6 +714,7 @@ fn unrelated_method_rows_skip_site_materialization_but_keep_gaps_edges_and_shado
         name: "otherMethod".into(),
         owner: "pkg.Other".into(),
         zero_arg: true,
+        widen: false,
         row_bytes: 0,
     };
     for op in [Definition, Implementation, References] {
