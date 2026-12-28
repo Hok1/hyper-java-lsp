@@ -328,6 +328,7 @@ fn inline_two_sessions() {
     for uri in [A, B] {
         let mut r = q.clone();
         r.operation = Operation::References;
+        r.include_declaration = Some(false);
         r.document.as_mut().unwrap().uri = uri.into();
         r.position.as_mut().unwrap().character = host.docs[uri].find("act()").unwrap() as u32;
         let res = collect(&p, &h, &r, &c);
