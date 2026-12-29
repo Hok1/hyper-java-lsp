@@ -31,6 +31,10 @@ impl MapperFacts {
             aliases: unit.xml_aliases,
         }
     }
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(crate) fn sites(&self) -> &[Site] {
+        &self.sites
+    }
     pub(crate) fn into_unit(self) -> Unit {
         Unit {
             sites: self.sites,

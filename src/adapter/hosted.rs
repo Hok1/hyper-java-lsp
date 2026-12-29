@@ -10,6 +10,8 @@ use tree_sitter::Parser;
 #[cfg(all(windows, feature = "persistent"))]
 mod selection;
 mod shared;
+#[cfg(all(windows, feature = "persistent"))]
+mod symbols;
 pub use shared::JavaFacts;
 
 fn generation() -> u64 {
@@ -104,6 +106,17 @@ impl JavaProvider {
             _ if r.position.is_none() || r.document.is_none() => return Err(Error::Invalid),
             _ => {}
         }
+        #[cfg(all(windows, feature = "persistent"))]
+        if r.operation == Operation::WorkspaceSymbol
+            && r.document.is_none()
+            && self.covered.is_some()
+        {
+            let rt = self.checked_runtime(h, r, c)?;
+            let _allowance = rt.cache.lock().map_err(|_| Error::Unavailable)?;
+            if let Some(page) = self.projected_symbols(h, r, c, &rt)? {
+                return Ok(page);
+            }
+        }
         self.with_engine(h, r, c, |engine, symbols| {
             if let Some(page) = symbols {
                 return Ok(page);
@@ -113,13 +126,7 @@ impl JavaProvider {
             serde_json::from_value(value).map_err(|_| Error::Invalid)
         })
     }
-    fn with_engine<T>(
-        &self,
-        h: &Handle,
-        r: &Request,
-        c: &Cancellation,
-        query: impl FnOnce(&Provider, Option<Page>) -> Result<T>,
-    ) -> Result<T> {
+    fn checked_runtime(&self, h: &Handle, r: &Request, c: &Cancellation) -> Result<Arc<Runtime>> {
         if r.contract != "H1"
             || r.request_id.is_empty()
             || r.session_id.is_empty()
@@ -146,6 +153,16 @@ impl JavaProvider {
         if h.revision() != r.revision {
             return Err(Error::Stale);
         }
+        Ok(runtime)
+    }
+    fn with_engine<T>(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+        query: impl FnOnce(&Provider, Option<Page>) -> Result<T>,
+    ) -> Result<T> {
+        let runtime = self.checked_runtime(h, r, c)?;
         let local = self.shared.is_some() && r.operation == Operation::DocumentSymbol;
         let mut cost = 65536usize;
         let mut inputs = BTreeMap::new();
@@ -592,11 +609,28 @@ impl SymbolPage {
         self.page
     }
 
+    fn mark_gap(&mut self) {
+        self.page.status = Status::Partial;
+        self.page.complete = false;
+        self.page.reason = Some("Java syntax errors may hide additional matches".into());
+    }
+    fn accept(&mut self, uri: &str, site: &crate::Site) -> Result<()> {
+        self.matched += 1;
+        if self.skip > 0 {
+            self.skip -= 1;
+        } else if self.page.items.len() == self.limit {
+            self.page.next_cursor = Some(std::mem::take(&mut self.continuation));
+        } else {
+            self.page.items.push(
+                serde_json::from_value(super::symbol_value(uri, site))
+                    .map_err(|_| Error::Invalid)?,
+            );
+        }
+        Ok(())
+    }
     fn consume(&mut self, uri: &str, unit: Unit, c: &Cancellation) -> Result<()> {
         if unit.syntax_gap {
-            self.page.status = Status::Partial;
-            self.page.complete = false;
-            self.page.reason = Some("Java syntax errors may hide additional matches".into());
+            self.mark_gap();
         }
         for site in &unit.sites {
             if c.cancelled() {
@@ -608,17 +642,7 @@ impl SymbolPage {
             if site.call || !site.name.to_lowercase().contains(&self.needle) {
                 continue;
             }
-            self.matched += 1;
-            if self.skip > 0 {
-                self.skip -= 1;
-            } else if self.page.items.len() == self.limit {
-                self.page.next_cursor = Some(std::mem::take(&mut self.continuation));
-            } else {
-                self.page.items.push(
-                    serde_json::from_value(super::symbol_value(uri, site))
-                        .map_err(|_| Error::Invalid)?,
-                );
-            }
+            self.accept(uri, site)?;
         }
         Ok(())
     }
@@ -681,6 +705,8 @@ impl LanguageProvider for JavaProvider {
                 generation: generation(),
                 edits: Mutex::default(),
                 cache: Mutex::default(),
+                #[cfg(all(windows, feature = "persistent"))]
+                resume: Mutex::default(),
                 bytes: limit,
                 _lease: self.host.reserve(limit)?,
             }),
@@ -738,6 +764,8 @@ struct Runtime {
     generation: u64,
     edits: Mutex<Edits>,
     cache: Mutex<Option<Cached>>,
+    #[cfg(all(windows, feature = "persistent"))]
+    resume: Mutex<Option<symbols::Resume>>,
     _lease: Lease,
     bytes: usize,
 }
@@ -754,7 +782,56 @@ impl Attached {
             .ok_or(Error::Denied)
     }
 }
+#[cfg(all(windows, feature = "persistent"))]
+use hyper_lsp_core::shared::{
+    Analysis, CandidateQuery, CandidateScope, Projected, ProjectionClassifier, ProjectionPlan,
+};
 impl HostServices for Attached {
+    #[cfg(all(windows, feature = "persistent"))]
+    fn prepare_section(
+        &self,
+        id: &str,
+        a: &Analysis,
+        m: &str,
+        c: &Cancellation,
+        classify: &mut ProjectionClassifier<'_>,
+    ) -> Result<Option<CandidateScope>> {
+        self.active()?;
+        self.host.prepare_section(id, a, m, c, classify)
+    }
+    #[cfg(all(windows, feature = "persistent"))]
+    fn plan_names(
+        &self,
+        p: &CandidateScope,
+        m: &str,
+        q: CandidateQuery<'_>,
+        c: &Cancellation,
+    ) -> Result<Option<ProjectionPlan>> {
+        self.active()?;
+        self.host.plan_names(p, m, q, c)
+    }
+    #[cfg(all(windows, feature = "persistent"))]
+    fn plan_projection(
+        &self,
+        p: &CandidateScope,
+        m: &str,
+        q: CandidateQuery<'_>,
+        c: &Cancellation,
+    ) -> Result<Option<ProjectionPlan>> {
+        self.active()?;
+        self.host.plan_projection(p, m, q, c)
+    }
+    #[cfg(all(windows, feature = "persistent"))]
+    fn next_section(
+        &self,
+        p: &CandidateScope,
+        plan: &mut ProjectionPlan,
+        c: &Cancellation,
+        visit: &mut dyn FnMut(&str, Projected<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        self.active()?;
+        self.host.next_section(p, plan, c, visit)
+    }
     #[cfg(all(windows, feature = "persistent"))]
     fn prepare_candidates(
         &self,
@@ -891,6 +968,10 @@ impl HostServices for Attached {
             }
             if let Ok(mut cache) = runtime.cache.lock() {
                 cache.take();
+            }
+            #[cfg(all(windows, feature = "persistent"))]
+            if let Ok(mut resume) = runtime.resume.lock() {
+                resume.take();
             }
         }
     }

@@ -6,6 +6,7 @@ use super::{
 };
 use hyper_lsp_core::shared::{Analysis, CandidateQuery, CandidateScope};
 pub(super) struct Prepared {
+    pub(super) symbols: Option<super::symbols::Prepared>,
     pub(super) java: CandidateScope,
     mapper: Option<MapperFilter>,
 }
@@ -56,8 +57,22 @@ impl JavaProvider {
                 mapper = Some(MapperFilter { proof, keep });
             }
         }
-        self.covered = Some(Prepared { java, mapper });
+        self.covered = Some(Prepared {
+            java,
+            mapper,
+            symbols: None,
+        });
         Ok(true)
+    }
+    /// Optional second step after prepare_navigation, outside the query path.
+    /// Requires authorized_digest for all inputs, including context.
+    pub fn prepare_symbols(&mut self, id: &str, c: &Cancellation) -> Result<bool> {
+        let (Some(state), Some(shared)) = (&mut self.covered, &self.shared) else {
+            return Ok(false);
+        };
+        state.symbols = None;
+        state.symbols = super::symbols::Prepared::prepare(self.host.as_ref(), shared, id, c)?;
+        Ok(state.symbols.is_some())
     }
     // With no language proof Core validates the binding, revision, analyzer
     // generation and external writer fence, then emits nothing.

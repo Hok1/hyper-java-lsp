@@ -66,7 +66,7 @@ impl JavaFacts {
         let analysis = Analysis {
             provider: "java".into(),
             version: 11,
-            config: format!("java:direct3:tree-sitter-java-0.23.5:{config}"),
+            config: format!("java:direct4:tree-sitter-java-0.23.5:{config}"),
         };
         let parses = Arc::new(AtomicUsize::new(0));
         let calls = parses.clone();
@@ -118,7 +118,14 @@ impl JavaFacts {
             drop(decl_timer);
             #[cfg(all(windows, feature = "persistent"))]
             if out.wants_candidate_keys() {
-                out.candidate_keys(&inline_keys(&unit, &file)?)?;
+                super::symbols::write(
+                    out,
+                    uri,
+                    &unit.sites,
+                    unit.syntax_gap,
+                    inline_keys(&unit, &file)?,
+                    c,
+                )?;
             }
             drop(tree);
             // Separate sections so a structure query never needs to materialize a Unit.
@@ -142,9 +149,8 @@ impl JavaFacts {
         let mapper_analysis = Analysis {
             provider: "java-mybatis".into(),
             version: 1,
-            // Hosted keys only changed on Java sources. Preserve the existing
-            // Mapper partition, including its user configuration suffix.
-            config: format!("java:direct1:tree-sitter-java-0.23.5:{config}"),
+            // Invalidate only the prior key scheme. The full mapper payload is unchanged.
+            config: format!("java:direct2:tree-sitter-java-0.23.5:{config}"),
         };
         let mapper_calls = Arc::new(AtomicUsize::new(0));
         let xml_calls = mapper_calls.clone();
@@ -160,11 +166,11 @@ impl JavaFacts {
             let row = crate::mybatis::MapperFacts::extract(text);
             #[cfg(all(windows, feature = "persistent"))]
             if out.wants_candidate_keys() {
+                let mut keys = vec![];
                 if text.contains("<mapper") || text.contains(":mapper") {
-                    out.candidate_keys(&["*".into()])?;
-                } else {
-                    out.candidate_keys(&[])?;
+                    keys.push("*".into());
                 }
+                super::symbols::write(out, uri, row.sites(), false, keys, c)?;
             }
             let size = Count(0, c).through(&row)?;
             out.reserve_output(size as usize)?;

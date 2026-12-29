@@ -224,26 +224,29 @@ impl Unit {
 
 // Only decode known Java and MyBatis site kinds. Never intern arbitrary strings.
 type SiteKind = &'static str;
+// Append only: section v1 stores the position in this table.
+const SITE_KINDS: &[SiteKind] = &[
+    "class",
+    "interface",
+    "record",
+    "enum",
+    "field",
+    "parameter",
+    "constructor",
+    "method",
+    "type",
+    "property",
+    "sql",
+    "statement",
+    "resultMap",
+];
 fn java_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
     let k = String::deserialize(d)?;
-    [
-        "class",
-        "interface",
-        "record",
-        "enum",
-        "field",
-        "parameter",
-        "constructor",
-        "method",
-        "type",
-        "property",
-        "sql",
-        "statement",
-        "resultMap",
-    ]
-    .into_iter()
-    .find(|s| *s == k)
-    .ok_or_else(|| serde::de::Error::custom("unknown site kind"))
+    SITE_KINDS
+        .iter()
+        .copied()
+        .find(|s| *s == k)
+        .ok_or_else(|| serde::de::Error::custom("unknown site kind"))
 }
 mod accessor_map {
     use super::*;

@@ -1055,6 +1055,7 @@ fn ordered_symbols_after_reopen() {
     let java = JavaFacts::install(&rt, 1_000_000).unwrap();
     let mut provider = java.provider_with_files(rt.session("S").unwrap(), files.clone());
     assert!(provider.prepare_navigation("S", &c).unwrap());
+    assert!(provider.prepare_symbols("S", &c).unwrap());
     let h = provider
         .attach("W", serde_json::Value::Null, 2_000_000)
         .unwrap();

@@ -134,5 +134,115 @@
     "basis": "Existing Core cache capacity hint and 65536 byte parser safety floor. No coverage or response limit.",
     "effect": "Use Core file facts for widening after a working allowance. Only use SQLite-only probes above finite store capacity with adequate parser allowance. All rows remain eligible.",
     "boundary": "tests/support/navigation.rs missing_java_reuses_parser_minimum_after_reopen and public Hadoop refreshQueues fallback 52308370361"
+  },
+  {
+    "rule": "workspace.symbols.14",
+    "path": "src/adapter/hosted.rs",
+    "statement": "resume: Mutex::default(),",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Keep a single resumable page state per attachment. Replacement or release discards it. Replay from an older valid cursor still works.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.15",
+    "path": "src/adapter/hosted.rs",
+    "statement": "resume.take();",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Keep a single resumable page state per attachment. Replacement or release discards it. Replay from an older valid cursor still works.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.16",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "if uri.ends_with(\".java\") {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Separate Java declarations and Mapper XML from POM module context which emits no symbols. Require complete coverage or use full resolution.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.17",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "} else if uri.ends_with(\"/pom.xml\") {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Separate Java declarations and Mapper XML from POM module context which emits no symbols. Require complete coverage or use full resolution.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.18",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "if let Some(saved) = slot.take().filter(|x| r.cursor.as_ref() == Some(&x.cursor)) {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Keep a single resumable page state per attachment. Replacement or release discards it. Replay from an older valid cursor still works.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.19",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "Err(Error::BudgetExceeded | Error::Invalid | Error::Unavailable | Error::Missing) => {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Discard staged results and run the full resolver on resource or coverage failure. Stale authority and cancellation propagate.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.20",
+    "path": "src/adapter/hosted/symbols/codec.rs",
+    "statement": "if uri.ends_with(\".java\") {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Separate Java declarations and Mapper XML from POM module context which emits no symbols. Require complete coverage or use full resolution.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.21",
+    "path": "src/adapter/hosted/symbols/codec.rs",
+    "statement": "} else if uri.ends_with(\"/pom.xml\") {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Separate Java declarations and Mapper XML from POM module context which emits no symbols. Require complete coverage or use full resolution.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.22",
+    "path": "src/adapter/hosted/symbols/codec.rs",
+    "statement": "} else if uri.ends_with(\".xml\") {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Separate Java declarations and Mapper XML from POM module context which emits no symbols. Require complete coverage or use full resolution.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.23",
+    "path": "src/adapter/hosted/symbols/codec.rs",
+    "statement": "args: Box::default(),",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "No call arguments in declaration display rows. Full facts remain authoritative for semantic queries.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "workspace.symbols.24",
+    "path": "src/adapter/hosted/symbols/codec.rs",
+    "statement": "let mut pos = position.take().unwrap_or(Position {",
+    "scope": "Embedded H1 workspace symbols with persistent Core",
+    "unit": "URI, declaration or page state",
+    "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
+    "effect": "Keep a single resumable page state per attachment. Replacement or release discards it. Replay from an older valid cursor still works.",
+    "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
   }
 ]
