@@ -427,10 +427,12 @@ impl JavaProvider {
                 };
                 accept(&mut files, uri, unit, &mut method)?;
             }
-            let modules = prepared.unwrap_or_else(|| {
+            let modules = if let Some(model) = prepared {
+                model
+            } else {
                 modules.resolve();
                 Arc::new(modules)
-            });
+            };
             let engine = Provider {
                 files,
                 modules,
