@@ -118,7 +118,7 @@ pub(super) fn parse(doc: Document, s: &str, c: &Cancellation) -> Result<File, St
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|_| Status::Error)?;
-    let tree = parser.parse(s, None).ok_or(Status::Error)?;
+    let tree = super::admission::parse(&mut parser, s, c).map_err(super::status)?;
     from_tree(doc, s, c, &tree)
 }
 pub(super) fn from_tree(

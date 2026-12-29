@@ -1549,11 +1549,16 @@ fn indent(
     mut available: usize,
 ) -> Outcome<Batch> {
     let mut allowances = Vec::new();
+    let charge = super::admission::estimate(text, 0, c).map_err(status)?;
+    if charge > available {
+        allowances.push(h.reserve(charge - available).map_err(status)?);
+    }
+    available = available.saturating_sub(charge);
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|_| Status::Error)?;
-    let tree = parser.parse(text, None).ok_or(Status::Error)?;
+    let tree = super::admission::parse(&mut parser, text, c).map_err(status)?;
     if tree.root_node().has_error() {
         return Err(Status::Unsupported);
     }
