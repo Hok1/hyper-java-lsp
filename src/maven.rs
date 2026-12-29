@@ -221,6 +221,26 @@ impl Modules {
         }
         self.1 = HashMap::new();
     }
+    // Resolved models have dropped their raw properties and input maps.
+    // Charge heap capacities, including conservative space for hash buckets.
+    #[cfg(all(windows, feature = "persistent"))]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        debug_assert!(self.1.is_empty());
+        let strings = |id: &Id| id.0.capacity() + id.1.capacity();
+        let mut n = size_of::<Self>()
+            + 2 * size_of::<usize>()
+            + self.0.capacity() * 2 * (size_of::<(String, Module)>() + 1);
+        for (path, m) in &self.0 {
+            n += path.capacity() + strings(&m.key);
+            for list in [&m.compile, &m.direct, &m.test] {
+                n += list.capacity() * size_of::<Id>() + list.iter().map(strings).sum::<usize>();
+            }
+            n += m.test_artifacts.capacity() * 2 * (size_of::<(Id, bool)>() + 1)
+                + m.test_artifacts.keys().map(strings).sum::<usize>();
+        }
+        n
+    }
     fn locate<'a>(&self, uri: &'a str) -> Option<(&Module, &'a str)> {
         let mut path = uri;
         while let Some((parent, _)) = path.rsplit_once('/') {

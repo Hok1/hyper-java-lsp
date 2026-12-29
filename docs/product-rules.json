@@ -244,5 +244,55 @@
     "basis": "Q106 full results in stable URI and declaration order with bounded page retention",
     "effect": "Keep a single resumable page state per attachment. Replacement or release discards it. Replay from an older valid cursor still works.",
     "boundary": "tests/support/navigation.rs ordered_symbols_after_reopen and tests/support/symbol_codec.rs"
+  },
+  {
+    "rule": "maven.prepared.25",
+    "path": "src/adapter/hosted.rs",
+    "statement": "if !supported(uri) || (prepared.is_some() && uri.ends_with(\"/pom.xml\")) {",
+    "scope": "H1 direct method navigation with sealed persistent inventory",
+    "unit": "module graph, retained allocation bytes",
+    "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
+    "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "maven.prepared.26",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "let mut model = maven::Modules::default();",
+    "scope": "H1 direct method navigation with sealed persistent inventory",
+    "unit": "module graph, retained allocation bytes",
+    "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
+    "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "maven.prepared.27",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": "Err(Error::BudgetExceeded) => None,",
+    "scope": "H1 direct method navigation with sealed persistent inventory",
+    "unit": "module graph, retained allocation bytes",
+    "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
+    "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "maven.prepared.28",
+    "path": "src/maven.rs",
+    "statement": "+ self.0.capacity() * 2 * (size_of::<(String, Module)>() + 1);",
+    "scope": "H1 direct method navigation with sealed persistent inventory",
+    "unit": "module graph, retained allocation bytes",
+    "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
+    "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "maven.prepared.29",
+    "path": "src/maven.rs",
+    "statement": "n += m.test_artifacts.capacity() * 2 * (size_of::<(Id, bool)>() + 1)",
+    "scope": "H1 direct method navigation with sealed persistent inventory",
+    "unit": "module graph, retained allocation bytes",
+    "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
+    "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
   }
 ]
