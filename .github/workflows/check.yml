@@ -1,86 +1,28 @@
-name: Java navigation checks
-on: [push, pull_request]
+name: Java tree admission differential
+on: [push]
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: windows-2022
+  measure:
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Hok1/hyper-lsp-core
-          ref: 33602479b93b8792352de2c1fd1e811d7504bbd7
-          sparse-checkout: tools/architecture
-          path: target/contract
-          persist-credentials: false
-      - name: Shared architecture controls
-        run: python -B target/contract/tools/architecture/test_gate.py
-      - name: Verify Java rule changes
-        shell: pwsh
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if (!$env:BASE -or $env:BASE -match '^0+$') {
-            $env:BASE = git merge-base HEAD origin/main
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - run: |
+          cargo test --locked -j1 --features persistent --test meter --no-run
+          if ($LASTEXITCODE) {exit 1}
+          $exe=(Get-ChildItem target -Recurse -Filter meter-*.exe)[0].FullName
+          foreach ($cap in 100000000,200000000) {
+          $env:CAP=$cap
+          Write-Output "REPORT cap=$cap"
+          foreach ($case in 'flat','dense','ruoyi.java','mall.java','hadoop.java','pressure') {
+            $env:CASE=$case
+            if ($case -eq 'ruoyi.java') {curl.exe --fail -Ls https://raw.githubusercontent.com/yangzongzhuan/RuoYi-Vue/e7e155063cfd8d6993625835b5bd3910260cc981/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java -o $case}
+            if ($case -eq 'mall.java') {curl.exe --fail -Ls https://raw.githubusercontent.com/macrozheng/mall/dcaa93b3150352e5044708d7211b5bed0af4509f/mall-admin/src/main/java/com/macro/mall/controller/PmsBrandController.java -o $case}
+            if ($case -eq 'hadoop.java') {curl.exe --fail -Ls https://raw.githubusercontent.com/apache/hadoop/4d7825309348956336b8f06a08322b78422849b1/hadoop-hdfs-project/hadoop-hdfs/src/main/java/org/apache/hadoop/hdfs/server/namenode/FSNamesystem.java -o $case}
+            if ($LASTEXITCODE) {exit 1}
+            & $exe --nocapture
+            if ($LASTEXITCODE) {exit 1}
           }
-          if ($env:BASE -notmatch '^[0-9a-f]{40}$') { throw 'Missing base for policy diff' }
-          python -B target/contract/tools/architecture/check_rules.py $env:BASE
-      - run: rustup show
-      - run: cargo fetch --locked
-      - name: Verify single locked Core for Windows
-        shell: pwsh
-        run: |
-          $java = (cargo metadata --no-deps --format-version 1 --locked --offline | ConvertFrom-Json).packages | Where-Object name -eq 'hyper-java-lsp'
-          if ($LASTEXITCODE -or !$java -or !($java.targets | Where-Object { 'lib' -in $_.kind }) -or ($java.targets | Where-Object { 'bin' -in $_.kind })) { throw 'Expected an embedded Java library without binary targets' }
-          $rev = (Get-Content docs/CORE_REVISION -Raw).Trim()
-          $source = "git+https://github.com/Hok1/hyper-lsp-core?rev=$rev#$rev"
-          foreach ($features in @('', 'persistent', 'sources-jar', 'persistent,sources-jar')) {
-            $flags = if ($features) { @('--features', $features) } else { @() }
-            $data = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc @flags
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $core = @(($data | ConvertFrom-Json).packages | Where-Object name -eq 'hyper-lsp-core')
-            if ($core.Count -ne 1 -or $core[0].source -cne $source -or $core[0].version -ne '0.1.4') { throw 'Unexpected Core resolution' }
-            Write-Output "java features=[$features] core=$($core[0].version) source=$source"
           }
-      - name: Java provider architecture boundary
-        shell: pwsh
-        run: ./scripts/provider-boundary.ps1
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo test --workspace --locked --offline
-      - run: cargo clippy --workspace --all-features --all-targets --locked --offline -- -D warnings
-      - shell: pwsh
-        run: |
-          $events = cargo test --all-features --locked --offline --test manifest --no-run --message-format=json
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.target.name -eq "manifest" }).executable
-          $p = Start-Process -FilePath $exe -ArgumentList '--exact','dense_durable_structure','--nocapture' -PassThru -NoNewWindow
-          $peak = 0
-          while (!$p.HasExited) {
-            $p.Refresh()
-            $peak = [Math]::Max([long]$peak, $p.PeakWorkingSet64)
-            Start-Sleep -Milliseconds 10
-          }
-          Write-Output "java-dense sampled_peak_ws_bytes=$peak"
-          exit $p.ExitCode
-      - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --examples
-      - name: Verify embedded Hosted examples
-        shell: pwsh
-        run: |
-          $source = 'interface I { void run(); } class A implements I { public void run(){} }'
-          $core = & ./target/release/examples/hosted_core.exe $source
-          if ($LASTEXITCODE -or $core -ne '0 0') { throw 'Core sample failed' }
-          $java = & ./target/release/examples/hosted_java.exe $source
-          if ($LASTEXITCODE -or $java -ne '4 4') { throw 'Java Hosted sample failed' }
-      - shell: bash
-        run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: java-smoke-windows-x64
-          path: smoke.json

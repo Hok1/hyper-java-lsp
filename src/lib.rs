@@ -261,3 +261,13 @@ mod accessor_map {
 }
 #[cfg(test)]
 mod route_probe;
+
+#[link(name="kernel32")]
+unsafe extern "system" {
+ fn K32GetProcessMemoryInfo(p:isize,b:*mut u64,n:u32)->i32;
+}
+pub fn meter(tag:&str){
+ let mut b=[0u64;12]; b[0]=96;
+ assert_ne!(unsafe{K32GetProcessMemoryInfo(-1,b.as_mut_ptr(),96)},0);
+ println!("STAGE {tag} private_ws={} ws={} private_bytes={} peak_ws={}",b[10],b[2],b[9],b[1]);
+}
