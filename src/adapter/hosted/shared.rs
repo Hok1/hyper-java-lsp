@@ -80,7 +80,15 @@ impl JavaFacts {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
-            let _work = out.scratch(working_bytes)?;
+            let mut tokens=0usize;
+            let mut word=false;
+            for (i,b) in text.bytes().enumerate() {
+                if i%4096==0 && c.cancelled(){return Err(Error::Cancelled)}
+                let next=b.is_ascii_alphanumeric() || matches!(b,b'_'|36) || b>=128;
+                if !b.is_ascii_whitespace() && (!next || !word){ tokens+=1; }
+                word=next;
+            }
+            let _work = out.scratch(working_bytes.max(tokens.saturating_mul(384)))?;
             let mut parser = tree_sitter::Parser::new();
             parser
                 .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -89,7 +97,9 @@ impl JavaFacts {
             full.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             let parse_timer = crate::route_probe::start("tree");
+            crate::meter("before");
             let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
+            crate::meter("tree");
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
@@ -127,7 +137,7 @@ impl JavaFacts {
                     c,
                 )?;
             }
-            drop(tree);
+            crate::meter("unit");drop(tree);crate::meter("drop");
             // Separate sections so a structure query never needs to materialize a Unit.
             #[cfg(test)]
             let _timer = crate::route_probe::start("encode");
