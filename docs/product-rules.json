@@ -294,5 +294,15 @@
     "basis": "Use the existing ordered Maven resolver and charge string and vector capacities plus conservative bucket overhead.",
     "effect": "Reuse only a complete same-epoch graph. Failed reservation retains normal per-query Maven resolution without omitting modules.",
     "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "maven.prepared.scratch",
+    "path": "src/adapter/hosted/symbols.rs",
+    "statement": ".saturating_mul(6)",
+    "scope": "Temporary work for the optional trusted Maven graph during preparation",
+    "unit": "6 times source bytes plus 1024 bytes per module and URI bytes",
+    "basis": "Reuse the input allowance in hosted::with_engine, not a file or project limit",
+    "effect": "If the lease cannot be obtained, discard all temporary modules and use ordinary resolution. Charge retained capacities separately.",
+    "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
   }
 ]
