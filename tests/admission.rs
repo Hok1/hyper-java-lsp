@@ -60,3 +60,57 @@ fn pressure_rejects_dense_tree_before_parsing_but_allows_later_navigation() {
         assert_eq!(b.in_use(), 0);
     }
 }
+#[test]
+fn manifest_projection_retry_must_also_admit_the_tree() {
+    use hyper_lsp_core::{hosted::Hosted, shared::WorkspaceFiles};
+    const URI: &str = "file:///fixture/T.java";
+    struct Dense(Arc<str>);
+    impl WorkspaceFiles for Dense {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(URI)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            if uri == URI {
+                Ok(self.0.clone())
+            } else {
+                Err(Error::Denied)
+            }
+        }
+    }
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let files = Dense(
+        format!(
+            "class T {{{}}}",
+            (0..1000)
+                .map(|i| format!("void f{i}() {{}}\n"))
+                .collect::<String>()
+        )
+        .into(),
+    );
+    let p = java.provider_with_files(rt.session("S").unwrap(), Arc::new(files));
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let v = Hosted::new(&h, "S", &epoch, Some(&p));
+    let q = v.query(
+        "structure",
+        Document {
+            uri: URI.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let c = Cancellation::default();
+    let held = budget
+        .reserve(100_000_000 - budget.in_use() - 1_100_000)
+        .unwrap();
+    let base = budget.in_use();
+    assert_eq!(v.structure(&q, &c).status, Status::BudgetExceeded);
+    assert_eq!(java.parses(), 0);
+    assert_eq!(budget.in_use(), base);
+    drop(held);
+    assert_eq!(v.structure(&q, &c).items.len(), 20);
+    assert_eq!(java.parses(), 1);
+}
