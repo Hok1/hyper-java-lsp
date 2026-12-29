@@ -2611,3 +2611,56 @@ fn format_cannot_spend_the_shared_attachment_twice() {
     assert_eq!(format(None, "default").status, Status::Cancelled);
     assert_eq!(budget.in_use(), base);
 }
+
+#[test]
+fn cached_unit_does_not_authorize_unbudgeted_import_tree() {
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let facts = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let src = format!(
+        "package demo; class Caller {{ Arr names; void f() {{ {} }} }}",
+        "a++;".repeat(2500)
+    );
+    let src = src.as_str();
+    rt.apply(&[
+        saved(USE, src),
+        saved(
+            "file:///fixture/a/ArrayList.java",
+            "package a; public class ArrayList {}",
+        ),
+    ])
+    .unwrap();
+    let p = facts.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let run = || {
+        e.run(
+            e.query(
+                "types",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: position(src, src.find(" names").unwrap()).unwrap(),
+                    trigger: None,
+                },
+                1,
+            ),
+            &c,
+        )
+    };
+    assert_eq!(run().items.len(), 1);
+    let parses = facts.parses();
+    let held = budget
+        .reserve(100_000_000 - budget.in_use() - 1_100_000)
+        .unwrap();
+    let base = budget.in_use();
+    assert_eq!(run().status, Status::BudgetExceeded);
+    assert_eq!(budget.in_use(), base);
+    drop(held);
+    assert_eq!(run().items.len(), 1);
+    assert_eq!(facts.parses(), parses);
+}
