@@ -500,3 +500,53 @@ fn direct_v9_upgrade_keeps_roots_and_unsaved_signatures_isolated() {
 
 #[path = "support/navigation.rs"]
 mod navigation;
+
+#[test]
+fn diagnosed_java_pressure_retries_same_saved_view_and_reopens() {
+    use hyper_lsp_core::shared::{BatchFailure, BatchStage};
+    let uri = "file:///fixture/Api.java";
+    let source: Arc<str> = format!(
+        "interface Api {{ {} }}",
+        (0..1000)
+            .map(|i| format!("void f{i}();\n"))
+            .collect::<String>()
+    )
+    .into();
+    let cancel = Cancellation::default();
+    for cap in [100_000_000, 200_000_000] {
+        let dir = Cache::new();
+        let b = Arc::new(Budget::new(cap));
+        for cold in [true, false] {
+            {
+                let rt =
+                    Runtime::open_cached("W", "file:///fixture/", b.clone(), &dir.0, 8_000_000)
+                        .unwrap();
+                let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+                rt.apply(&[Change::Saved {
+                    uri: uri.into(),
+                    text: source.clone(),
+                }])
+                .unwrap();
+                let session = rt.session("S").unwrap();
+                let views = [session.view(java.analysis(), uri).unwrap()];
+                if cold {
+                    let held = b.admit(cap - b.in_use() - 1_100_000).unwrap();
+                    assert!(matches!(
+                        session.facts_batch_diagnosed(&views, &cancel, 1),
+                        Err(BatchFailure {
+                            stage: BatchStage::Prepare,
+                            error: Error::BudgetExceeded
+                        })
+                    ));
+                    assert_eq!(java.parses(), 0);
+                    drop(held);
+                }
+                let rows = session.facts_batch_diagnosed(&views, &cancel, 1).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(java.parses(), usize::from(cold));
+                assert_eq!(rt.cache_stats().unwrap().hits, u64::from(!cold));
+            }
+            assert_eq!(b.in_use(), 0);
+        }
+    }
+}
