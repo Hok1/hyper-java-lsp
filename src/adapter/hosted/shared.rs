@@ -89,7 +89,9 @@ impl JavaFacts {
             full.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             let parse_timer = crate::route_probe::start("tree");
+            crate::meter("before");
             let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
+            crate::meter("tree");
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
@@ -127,7 +129,7 @@ impl JavaFacts {
                     c,
                 )?;
             }
-            drop(tree);
+            crate::meter("unit");drop(tree);crate::meter("drop");
             // Separate sections so a structure query never needs to materialize a Unit.
             #[cfg(test)]
             let _timer = crate::route_probe::start("encode");
