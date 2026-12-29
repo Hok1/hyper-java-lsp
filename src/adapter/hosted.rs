@@ -1030,4 +1030,5 @@ mod projection_tests {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/symbols.rs"]
 mod symbols;
