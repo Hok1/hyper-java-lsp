@@ -2557,3 +2557,57 @@ fn inherited_java_binding_blocks_only_unsafe_conversions() {
         report.items
     );
 }
+
+#[test]
+fn format_cannot_spend_the_shared_attachment_twice() {
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", "file:///fixture/", budget.clone()).unwrap();
+    let src = format!(
+        "class Caller {{\n{} }}",
+        (0..1000)
+            .map(|i| format!("void f{i}() {{}}\n"))
+            .collect::<String>()
+    );
+    let src = src.as_str();
+    let java = JavaFacts::install(&rt, 4_000_000).unwrap();
+    rt.apply(&[saved(USE, src)]).unwrap();
+    let p = java.provider(rt.session("S").unwrap());
+    let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let format = |selection, style: &str| {
+        e.run(
+            e.query(
+                "fmt",
+                Some(Document {
+                    uri: USE.into(),
+                    version: 1,
+                }),
+                Action::Format {
+                    selection,
+                    style: style.into(),
+                    newline: "\r\n".into(),
+                },
+                20,
+            ),
+            &c,
+        )
+    };
+
+    let held = budget
+        .reserve(100_000_000 - budget.in_use() - 1_100_000)
+        .unwrap();
+    let base = budget.in_use();
+    assert_eq!(format(None, "default").status, Status::BudgetExceeded);
+    assert_eq!(budget.in_use(), base);
+    drop(held);
+    let base = budget.in_use();
+    assert!(
+        matches!(&format(None,"default").items[..],[Entry::Format{edits,..}] if edits.len()==1000)
+    );
+    assert_eq!(budget.in_use(), base);
+    c.cancel();
+    assert_eq!(format(None, "default").status, Status::Cancelled);
+    assert_eq!(budget.in_use(), base);
+}
