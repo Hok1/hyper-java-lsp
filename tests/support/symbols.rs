@@ -305,3 +305,6 @@ fn refuse_unproven_symbol_blocks() {
     ));
     assert!(matches!(pack(uri, &unit, &c), Err(Error::Cancelled)));
 }
+
+#[cfg(all(windows,feature="persistent"))]
+include!("real_symbols.inc");
