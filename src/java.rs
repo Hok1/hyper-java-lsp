@@ -26,12 +26,8 @@ pub(super) fn routes(parser: &mut Parser, s: &str) -> Option<Unit> {
 }
 // The navigation index normalizes explicit java.lang names. Only a
 // diagnostic with a competing package declaration needs their spelling.
-pub(super) fn explicit_types(s: &str) -> Option<Unit> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_java::LANGUAGE.into())
-        .ok()?;
-    Some(extract(&parser.parse(s, None)?, s, false, true))
+pub(super) fn explicit_types(tree: &tree_sitter::Tree, s: &str) -> Unit {
+    extract(tree, s, false, true)
 }
 fn extract(tree: &tree_sitter::Tree, s: &str, routes_only: bool, explicit: bool) -> Unit {
     #[cfg(test)]

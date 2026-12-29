@@ -3,6 +3,26 @@ use super::{JavaProvider, status};
 use crate::{Site, Unit, maven};
 use hyper_lsp_core::{Cancellation, Handle, Position, Range, Status, byte_offset, editor::*};
 use std::sync::Arc;
+// A cached Unit does not cover transient trees used to prove an editor action.
+fn inspect<T>(
+    h: &Handle,
+    text: &str,
+    c: &Cancellation,
+    f: impl FnOnce(&tree_sitter::Tree) -> T,
+) -> Outcome<T> {
+    let charge = super::admission::estimate(text, 0, c).map_err(status)?;
+    let _work = h.reserve(charge).map_err(status)?;
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .map_err(|_| Status::Error)?;
+    let tree = super::admission::parse(&mut parser, text, c).map_err(status)?;
+    let result = f(&tree);
+    if c.cancelled() {
+        return Err(Status::Cancelled);
+    }
+    Ok(result)
+}
 fn receiver_name(owner: &str) -> &str {
     owner
         .split('<')
@@ -415,11 +435,9 @@ impl EditorProvider for JavaProvider {
                             && v.end == range.end.character
                     })
                 {
-                    let mut parser = tree_sitter::Parser::new();
-                    parser
-                        .set_language(&tree_sitter_java::LANGUAGE.into())
-                        .map_err(|_| Status::Error)?;
-                    let imports = ImportContext::read(&mut parser, &snap.text, left.len()..end)?;
+                    let imports = inspect(h, &snap.text, c, |tree| {
+                        ImportContext::read(tree, &snap.text, left.len()..end)
+                    })??;
                     for path in paths
                         .iter()
                         .filter(|p| p.ends_with(".java") && modules.visible(uri, p))
@@ -469,11 +487,8 @@ impl EditorProvider for JavaProvider {
                         }
                         let mut probe = snap.text.to_string();
                         probe.replace_range(left.len()..end, "__hyper_member_probe()");
-                        let mut parser = tree_sitter::Parser::new();
-                        parser
-                            .set_language(&tree_sitter_java::LANGUAGE.into())
-                            .map_err(|_| Status::Error)?;
-                        let probe = crate::java::parse(&mut parser, &probe);
+                        let probe =
+                            inspect(h, &probe, c, |tree| crate::java::from_tree(tree, &probe))?;
                         let Some(index) = probe.sites.iter().position(|s| {
                             s.call
                                 && s.kind == "method"
@@ -943,9 +958,15 @@ impl EditorProvider for JavaProvider {
                                     .get_or_init(|| {
                                         (snap.text.contains("java.lang.")
                                             || snap.text.contains('"'))
-                                        .then(|| crate::java::explicit_types(&snap.text))
-                                        .flatten()
+                                        .then(|| {
+                                            inspect(h, &snap.text, c, |tree| {
+                                                crate::java::explicit_types(tree, &snap.text)
+                                            })
+                                        })
+                                        .transpose()
                                     })
+                                    .as_ref()
+                                    .map_err(|e| *e)?
                                     .as_ref()
                                     .and_then(|u| {
                                         u.sites.iter().find(|s| s.call && span(s) == span(call))
@@ -991,19 +1012,21 @@ impl EditorProvider for JavaProvider {
                             q.revision, call.line, call.col
                         );
                         let fix = format!("java.valueOf:{id}");
-                        let edit = (expected == "String")
+                        let mut edit = (expected == "String")
                             .then(|| string_conversion(arg, arg_span))
-                            .flatten()
-                            .filter(|_| {
-                                let scopes = shadows.get_or_init(|| {
-                                    java_bindings(&snap.text, caller.unreliable, c)
-                                });
-                                scopes.as_ref().is_some_and(|scopes| {
-                                    let i = scopes.partition_point(|scope| scope.start <= offset);
-                                    i == 0 || scopes[i - 1].end <= offset
-                                })
-                            });
-                        let mut edit = edit;
+                            .flatten();
+                        if edit.is_some() {
+                            let scopes = shadows
+                                .get_or_init(|| java_bindings(h, &snap.text, caller.unreliable, c))
+                                .as_ref()
+                                .map_err(|e| *e)?;
+                            if !scopes.as_ref().is_some_and(|scopes| {
+                                let i = scopes.partition_point(|scope| scope.start <= offset);
+                                i == 0 || scopes[i - 1].end <= offset
+                            }) {
+                                edit = None;
+                            }
+                        }
                         if edit.is_some()
                             && !conversion_safe(
                                 caller.conversion_parents(span(call).start),
@@ -1047,7 +1070,7 @@ impl EditorProvider for JavaProvider {
                                             };
                                             let offset =
                                                 byte_offset(&source.text, at).map_err(status)?;
-                                            if !java_bindings(&source.text, file.unreliable, c)
+                                            if !java_bindings(h, &source.text, file.unreliable, c)?
                                                 .is_some_and(|ranges| {
                                                     !ranges.iter().any(|r| r.contains(&offset))
                                                 })
@@ -1176,22 +1199,29 @@ fn conversion_safe(
 // expression. Only inspect syntax for a possible binding, once per source
 // with an actionable diagnostic. Ordinary java.* imports need no extra tree.
 fn java_bindings(
+    h: &Handle,
     text: &str,
     check_imports: bool,
     c: &Cancellation,
-) -> Option<Vec<std::ops::Range<usize>>> {
+) -> Outcome<Option<Vec<std::ops::Range<usize>>>> {
     let mut names = text
         .match_indices("java")
         .filter(|(i, _)| !text[*i + 4..].starts_with('.'))
         .peekable();
     if !check_imports && names.peek().is_none() {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     }
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&tree_sitter_java::LANGUAGE.into())
-        .ok()?;
-    let tree = parser.parse(text, None)?;
+    inspect(h, text, c, |tree| {
+        binding_ranges(tree, text, check_imports, c, names.map(|(at, _)| at))
+    })
+}
+fn binding_ranges(
+    tree: &tree_sitter::Tree,
+    text: &str,
+    check_imports: bool,
+    c: &Cancellation,
+    names: impl Iterator<Item = usize>,
+) -> Option<Vec<std::ops::Range<usize>>> {
     if tree.root_node().has_error() {
         return None;
     }
@@ -1210,7 +1240,7 @@ fn java_bindings(
         }
     }
     let mut scopes = Vec::new();
-    for (at, _) in names {
+    for at in names {
         if c.cancelled() {
             return None;
         }
@@ -1389,11 +1419,10 @@ struct ImportContext<'a> {
 }
 impl<'a> ImportContext<'a> {
     fn read(
-        parser: &mut tree_sitter::Parser,
+        tree: &tree_sitter::Tree,
         text: &'a str,
         replaced: std::ops::Range<usize>,
     ) -> Outcome<Self> {
-        let tree = parser.parse(text, None).ok_or(Status::Error)?;
         let mut package = String::new();
         let mut existing = Vec::new();
         let mut insert = 0;
