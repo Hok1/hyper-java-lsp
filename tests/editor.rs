@@ -2604,7 +2604,7 @@ fn format_cannot_spend_the_shared_attachment_twice() {
     drop(held);
     let base = budget.in_use();
     assert!(
-        matches!(&format(None,"default").items[..],[Entry::Format{edits,..}] if edits.len()==1000)
+        matches!(&format(None,"default").items[..],[Entry::Format{edits,..}] if edits.len()==1001 && edits[1000].range.start.line==1001 && edits[1000].expected==" ")
     );
     assert_eq!(budget.in_use(), base);
     c.cancel();
