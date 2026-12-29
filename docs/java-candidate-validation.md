@@ -20,9 +20,9 @@
 |ISysMenuService.selectMenuList(Long)|21,25|62,25|
 |ISysMenuService.selectMenuList(SysMenu,Long)|30,25|74,25|
 
-Hosted 旧入口和共享入口各 8/8 方向精确，0 错连、0 候选、0 漏查，关系页仍 Partial。两入口测同一批样本。共享每对文件两次解析，显式预算峰值分别 8033098 和 8021122 B。CLI implementation 正向 4/4。
+Hosted 旧入口和共享入口各 8/8 方向精确，0 错连、0 候选、0 漏查，关系页仍 Partial。两入口测同一批样本。共享每对文件两次解析，显式预算峰值分别 8033098 和 8021122 B。
 
-另以临时小目录验证 RuoYi 四个 Java 源文件、SysMenuMapper.xml 和 ruoyi-system 的 pom.xml。Controller 只作为额外输入，未复现全 Maven 模块图。SysMenuMapper (19,25) 与 XML (35,16) 双向、服务 (80,34) 至 Mapper (19,25)、服务 (64,15) 至 (74,25) 共 4/4 精确，最后一题基线为单个 inferred。持久化 CLI 四次独立进程解析数 4/0/0/0，命中 0/4/4/4。
+另以临时小目录验证 RuoYi 四个 Java 源文件、SysMenuMapper.xml 和 ruoyi-system 的 pom.xml。Controller 只作为额外输入，未复现全 Maven 模块图。SysMenuMapper (19,25) 与 XML (35,16) 双向、服务 (80,34) 至 Mapper (19,25)、服务 (64,15) 至 (74,25) 共 4/4 精确，最后一题基线为单个 inferred。
 
 ## 路由
 

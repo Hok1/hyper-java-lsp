@@ -19,18 +19,17 @@ Windows MSVC 本地复验。Java 0.1.0 代码 `10b199beca6341ffd4557bb4c173aaa3d
 
 ## G0 实测
 
-Release 四入口均通过。`--version` 输出 hyper-java-lsp 0.1.0，`index --root tests/sample --json` 返回 3 个文件。`query --root tests/sample --request request.json --json` 和 `--stdio` 均返回唯一 Api.java，UTF-16 [0:21,0:24)。请求由 [process](../tests/process.rs) 按本机绝对 URI 构造。CLI 为 ok、完整、exact、无后页。独立库、共享宿主、CLI、stdio 的夹具目标一致。47 题分类来自共享宿主。
+47 题分类来自共享宿主。
 
-以下命令通过，默认 68 项，全特性 69 项，Release 进程 9 项。Release 链接器有 MSVC 导入库提示。未复验其他平台。
+以下命令通过，默认 68 项，全特性 69 项。Release 链接器有 MSVC 导入库提示。未复验其他平台。
 
 ```sh
 cargo fmt --all -- --check
 cargo test --workspace --locked --offline -q
 cargo test --workspace --locked --offline --all-features -q
-cargo test --release --locked --offline --test process -q
 cargo clippy --workspace --offline --locked --all-features --all-targets -- -D warnings
 cargo clippy --workspace --offline --locked --no-default-features --all-targets -- -D warnings
-cargo build --locked --offline --release --example real --bin hyper-java-lsp
+cargo build --locked --offline --release --example real
 target/release/examples/real target/real/mall-dcaa93b3150352e5044708d7211b5bed0af4509f mall
 target/release/examples/real target/real/RuoYi-Vue-e7e155063cfd8d6993625835b5bd3910260cc981 ruoyi
 ```

@@ -26,6 +26,5 @@ $rounds = foreach ($n in 1000,10000) {
     os = [Environment]::OSVersion.VersionString
     cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
     rust = (rustc -V)
-    binaryBytes = (Get-Item target/release/hyper-java-lsp.exe).Length
     rounds = $rounds
 } | ConvertTo-Json -Depth 8 -Compress | Set-Content -Encoding utf8 docs/measurements.json

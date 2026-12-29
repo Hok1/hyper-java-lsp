@@ -1,6 +1,6 @@
 # hyper-java-lsp
 
-Rust 实现的离线 Java 导航服务，提供 `hyper_java_lsp` 库和 `hyper-java-lsp` 可执行程序。当前版本 0.1.4，MIT，禁止 Cargo 发布。详见[共享事实与可选持久化](docs/persisted-facts.md)与[泛型、重载及路由回执](docs/java-candidate-validation.md)。
+Rust 实现的离线 Java 导航库 `hyper_java_lsp`。当前版本 0.1.4，MIT，禁止 Cargo 发布。详见[共享事实与可选持久化](docs/persisted-facts.md)与[泛型、重载及路由回执](docs/java-candidate-validation.md)。
 
 ## 构建和验证
 
@@ -10,26 +10,11 @@ Rust 实现的离线 Java 导航服务，提供 `hyper_java_lsp` 库和 `hyper-j
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
-cargo build --release --locked --offline --lib --bins --examples
-cargo run --release --locked --offline -- --version
-cargo run --release --locked --offline -- index --root tests/sample --json
-cargo run --release --locked --offline -- --stdio
+cargo build --release --locked --offline --lib --examples
+cargo test --locked --offline --all-features --test persistent sdk_sample_restart
 ~~~
 
-`index` 输出 Java 文件数，索引只在当前进程存活。CLI 每次从指定根重新构建，根与请求文件须由调用者授权。扫描 Java、XML 及 application 系列 YAML/properties，跳过符号链接、构建和依赖目录；单文件上限 2 MiB，扫描输入合计上限 16 MiB。请勿将不受信任的客户端直接连接到具有任意文件权限的进程。
-
-独立 stdio 初始化仍沿用上述扫描规则。对已跟踪文件，didSave 按 64 KiB 块读回磁盘并重新打开核对，不再按 2 MiB 截断或跳过。块大小只限制读缓冲，解析仍需完整 UTF-8 快照和语法树。Tree-sitter 使用 32 位字节偏移。未改变 JSON-RPC 的 4 MiB 输入帧限制。Windows 读取前验证已打开句柄的规范路径。若保存内容不可读、已变化或不是 UTF-8，旧文件可能参与跨文件继承推断；在收到该文件完整保存或有效草稿之前，此独立 stdio 会话的导航返回 ContentModified（-32801）。关闭草稿不会解除失败基线的保护。此规则不影响编辑器保存操作或嵌入式 H1。
-
-### 可复制的查询（PowerShell 7）
-
-~~~powershell
-$r = (Get-Content docs/fixtures.json -Raw | ConvertFrom-Json).request
-$r.document.uri = ([uri](Resolve-Path tests/sample/app/src/main/java/Caller.java).Path).AbsoluteUri
-$r | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 target/request.json
-./target/release/hyper-java-lsp query --root tests/sample --request target/request.json --json
-~~~
-
-预期 `Api.java` 第 0 行 UTF-16 区间 [21,24)。改用 `implementation` 可定位 `Service.java` 的 [43,46)。[进程测试](tests/process.rs)使用相同样例。stdio 要求本地 file 根 URI，支持完整文档同步及定义、实现和引用。日志和参数错误写入 stderr。
+**兼容性变更**　本仓已明确移除独立 CLI、stdio 服务、一次性命令适配器 `JavaFacts::load_saved` 及对应安装包。外部进程调用方需改用嵌入式 SDK。已有宿主继续使用 H1、Hosted 和 editor.v1，工作区授权、文件事件和缓存目录由宿主管理。上面的持久化测试在 Windows 上用双模块样例验证重开后的定义位置。
 
 ### 库和交接
 
@@ -51,7 +36,7 @@ fn navigate(host: Arc<dyn HostServices>, request: &Request)
 }
 ~~~
 
-实际应用复用同一实例和句柄。用 `java.apply` 提交已授权编辑，用 `java.routes` 返回 Core Route 列表。独立 CLI、stdio 和旧调用者继续使用下列兼容接口。
+实际应用复用同一实例和句柄。用 `java.apply` 提交已授权编辑，用 `java.routes` 返回 Core Route 列表。直接提供源码快照的调用者也可使用下列兼容接口。
 
 参见 [tests/navigation.rs](tests/navigation.rs) 与 [examples/measure.rs](examples/measure.rs)。在授权根内提供相对路径和 UTF-8 内容，`create_provider` 接收内存 JSON，`from_sources` 逐文件消费迭代器。基础版本为 1，`change`、`confirm_saved`、`close` 分别管理会话编辑、宿主确认后的保存、撤销覆盖。查询可传原子取消令牌和扫描条目上限。分页默认 50，最多 200。
 
@@ -80,8 +65,6 @@ cargo run --release --locked --offline --example real -- target/real/RuoYi-Vue-e
 [Java G0 单查询复验、47 题直达分类与 Desktop G1 接入](docs/query-coverage.md)
 
 [Q68–70 嵌入接口与本地 Core 依赖准备](docs/hosted.md)。首次构建请运行 cargo fetch --locked。
-
-[独立 GitHub Release、构建复现与校验](docs/release.md)
 
 ### Java editor.v1 首批源代码能力
 

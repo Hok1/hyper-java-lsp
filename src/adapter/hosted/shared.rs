@@ -638,40 +638,6 @@ impl Shared {
     }
 }
 
-#[cfg(all(windows, feature = "persistent"))]
-impl JavaFacts {
-    /// One-shot command adapter. Only trusted, freshly read saved sources are accepted.
-    pub fn load_saved(
-        &self,
-        rt: &Runtime,
-        root: &str,
-        workspace: &str,
-        revision: u64,
-        sources: impl IntoIterator<Item = std::result::Result<(String, String), String>>,
-    ) -> std::result::Result<crate::Provider, String> {
-        let session = rt.session("java-cli").map_err(|e| format!("{e:?}"))?;
-        let handle = session.handle();
-        let p = self.provider(session);
-        let shared = p.shared.as_ref().ok_or("session")?;
-        let c = Cancellation::default();
-        crate::adapter::load_units(workspace, revision, root, sources, |uri, text| {
-            rt.apply(&[hyper_lsp_core::Change::Saved {
-                uri: uri.into(),
-                text: text.into(),
-            }])
-            .map_err(|e| format!("{e:?}"))?;
-            let mut unit = shared
-                .unit(&handle, "java-cli", uri, &c)
-                .map_err(|e| format!("{e:?}"))?;
-            unit.routes = shared
-                .route_unit(&handle, "java-cli", uri, &c)
-                .map_err(|e| format!("{e:?}"))?
-                .routes;
-            Ok(unit)
-        })
-    }
-}
-
 // In v11 every method name (including generated accessors) and shadow
 // owner is serialized verbatim. An escape anywhere invalidates that proof.
 // Positive/uncertain rows always follow the complete decoder. Negative rows

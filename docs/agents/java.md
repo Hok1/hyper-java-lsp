@@ -1,6 +1,6 @@
 # Java Agent · Hok1/hyper-java-lsp
 
-第一优先级语言。交付 hyper_java_lsp 库、hyper-java-lsp --stdio 与 CLI。仅依赖 Core 和必要第三方库，不引用 Desktop、Web 或其他 Provider。未冻结前使用本地简易记录，通过一个适配模块映射 H1。
+第一优先级语言。交付 hyper_java_lsp 嵌入式库。仅依赖 Core 和必要第三方库，不引用 Desktop、Web 或其他 Provider。未冻结前使用本地简易记录，通过一个适配模块映射 H1。
 
 ## 里程碑
 

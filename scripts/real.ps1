@@ -48,4 +48,4 @@ $rounds=foreach($project in 'mall','ruoyi'){
         [ordered]@{sha=$sha;round=$round;results=$result;memory=@($samples);peakBytes=$peak;p95Us=$p95}
     }
 }
-[ordered]@{commit=(git rev-parse HEAD);core=(Get-Content docs/CORE_REVISION -Raw).Trim();os=[Environment]::OSVersion.VersionString;cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name;rust=(rustc -V);binaryBytes=(Get-Item target/release/hyper-java-lsp.exe).Length;rounds=$rounds} | ConvertTo-Json -Depth 12 -Compress | Set-Content -Encoding utf8 docs/core-measurements.json
+[ordered]@{commit=(git rev-parse HEAD);core=(Get-Content docs/CORE_REVISION -Raw).Trim();os=[Environment]::OSVersion.VersionString;cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name;rust=(rustc -V);rounds=$rounds} | ConvertTo-Json -Depth 12 -Compress | Set-Content -Encoding utf8 docs/core-measurements.json

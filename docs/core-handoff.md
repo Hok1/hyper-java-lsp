@@ -7,7 +7,7 @@ Hok1/hyper-java-lsp，main，0.1.0，受测代码与输入清单提交 `d89f4549
 - 宿主为一个授权工作区创建一个 [JavaProvider](../src/adapter/hosted.rs)，构造参数为工作区 ID 与 Arc<dyn HostServices>。用 LanguageProvider::attach 传同一 ID、JSON null 和租约字节。相同实例与相同额度的重复附加共享一次 reserve 和一份缓存。不同额度在仍有使用者时返回 Conflict。释放最后一个句柄或丢弃最后一个句柄后归还租约。会话退出时明确调用 release(Some(session))，宿主保留其他使用者的基础数据。
 - 导航使用 Core Request、Cancellation、collect、Delivery 和 Page。悬停明文走 Item.detail。JavaProvider::routes 返回 Vec<Route> 供 Core serve_with_routes 回调使用，分页由调用方负责。通过普通 LanguageProvider::query 请求 routes 返回 Unsupported。无跨语言合并。
 - 共享模式不另建文件监听、线程池或数据库。按 Core 会话快照解析，变更后复用同 URI 同内容的提取记录，逐文件丢弃语法树。只保留一个活动快照，切换快照时游标保守失效。查询前后重新核对文件版本和内容。缓存互斥期间并发查询会等待，取消在获锁、文件边界和候选扫描时生效。
-- [原 Provider](../src/adapter.rs) 继续服务旧 create_provider、from_sources、CLI、stdio 和可选 sources-jar。共享模式仍通过内部 JSON 调用同一 Java 解析查询逻辑，跨库边界只用 Core 类型。独立进程未迁移至 Core 的 cli feature。Core SQLite、持久化提交、调度、外部依赖读取仍未联调。
+- [原 Provider](../src/adapter.rs) 继续服务旧 create_provider、from_sources 和可选 sources-jar。共享模式仍通过内部 JSON 调用同一 Java 解析查询逻辑，跨库边界只用 Core 类型。Core SQLite、持久化提交、调度、外部依赖读取仍未联调。
 
 ## 可复现证据
 
@@ -20,14 +20,13 @@ foreach ($mode in '--no-default-features','--all-features') {
   cargo clippy --workspace --offline --locked --all-targets $mode -- -D warnings
   cargo test --offline --locked --workspace $mode -q
 }
-cargo build --release --locked --offline --lib --bins --examples
+cargo build --release --locked --offline --lib --examples
 ./scripts/real.ps1
-./scripts/worktrees.ps1
 ~~~
 
 上述命令通过。最小配置 64 项，全功能 65 项，其中宿主 10、导航 24、进程 9、语义 21，sources-jar 另 1 项。单元和文档测试各 0 项。默认 release Windows exe 1,566,208 字节。MSVC 创建导入库时 rustc 有 linker_messages 提示。未运行其他平台或远程 CI。
 
-[实测程序](../examples/real.rs)走真实 MemoryHost + JavaProvider。每个工程三次独立进程，每点十次，固定 [47 个输入与期望](../tests/real.json)。对比[独立模式](real-measurements.json)、[首次接入](core-before.json)和[最终结果](core-measurements.json)，六组相应 rows 完整相等，包含目标 URI、UTF-16 范围、置信度、路由和顺序。mall dcaa93b3 共 23 题，RuoYi-Vue e7e15506 共 24 题。定义 27/27 直达，实现 13/13，引用 5 组排除声明，命中 6/6，额外目标 0。路由 2 组，其中 mall 的两个 Controller 均保留。样本内无误跳、漏查、无结果、仅推断命中或错误候选。未据此外推全项目正确率。Core 会话覆盖验证 22/17 行，另以独立 CLI 复测 [Worktree 17/22/17](worktrees.json)。
+[实测程序](../examples/real.rs)走真实 MemoryHost + JavaProvider。每个工程三次独立进程，每点十次，固定 [47 个输入与期望](../tests/real.json)。对比[独立模式](real-measurements.json)、[首次接入](core-before.json)和[最终结果](core-measurements.json)，六组相应 rows 完整相等，包含目标 URI、UTF-16 范围、置信度、路由和顺序。mall dcaa93b3 共 23 题，RuoYi-Vue e7e15506 共 24 题。定义 27/27 直达，实现 13/13，引用 5 组排除声明，命中 6/6，额外目标 0。路由 2 组，其中 mall 的两个 Controller 均保留。样本内无误跳、漏查、无结果、仅推断命中或错误候选。未据此外推全项目正确率。Core 会话覆盖验证 22/17 行，另有历史记录 [Worktree 17/22/17](worktrees.json)。
 
 | 三轮指标 | mall | RuoYi-Vue |
 |---|---|---|

@@ -215,19 +215,6 @@ pub fn from_sources(
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|e| e.to_string())?;
-    load_units(workspace, revision, root, sources, |_, src| {
-        Ok(parse(&mut parser, &src))
-    })
-}
-
-// The CLI owns one short-lived materialization; no decoded project survives the command.
-fn load_units(
-    workspace: &str,
-    revision: u64,
-    root: &str,
-    sources: impl IntoIterator<Item = Result<(String, String), String>>,
-    mut java: impl FnMut(&str, String) -> Result<Unit, String>,
-) -> Result<Provider, String> {
     let base = url::Url::parse(root).map_err(|e| e.to_string())?;
     if !root.ends_with('/')
         || base.scheme() != "file"
@@ -259,7 +246,7 @@ fn load_units(
             } else if path.ends_with(".xml") {
                 mapper(src)
             } else {
-                java(uri.as_str(), source)?
+                parse(&mut parser, src)
             };
             files.insert(uri.into(), unit);
         }
