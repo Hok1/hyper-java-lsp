@@ -1177,3 +1177,77 @@ fn calibrated_maven_scope_reused_only_until_change() {
         assert!(rejected.items.is_empty() && rejected.status != Status::Ok);
     }
 }
+
+#[test]
+fn symbols_require_all_producers_and_never_expose_shadowed_names() {
+    let dir = super::Cache::new();
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let c = Cancellation::default();
+    let files = Arc::new(Symbols(
+        Event {
+            docs: BTreeMap::from([
+                (API.into(), "interface Api {void run();}".into()),
+                (
+                    XL.into(),
+                    r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
+                ),
+            ]),
+            epoch: 1.into(),
+            calls: 0.into(),
+            visits: 0.into(),
+        },
+        0.into(),
+    ));
+    let s = rt.session("S").unwrap();
+    rt.apply(&[Change::Saved {
+        uri: API.into(),
+        text: Arc::from(files.0.docs[API].as_ref()),
+    }])
+    .unwrap();
+    s.facts_batch(&[s.view(java.analysis(), API).unwrap()], &c)
+        .unwrap();
+    rt.release_saved(&s, s.revision(), &[API], &c).unwrap();
+    let query = |session: &str, needle: &str, ready: bool| {
+        let mut p = java.provider_with_files(
+            if session == "S" {
+                s.clone()
+            } else {
+                rt.session(session).unwrap()
+            },
+            files.clone(),
+        );
+        assert!(p.prepare_navigation(session, &c).unwrap());
+        assert_eq!(p.prepare_symbols(session, &c).unwrap(), ready);
+        let h = p.attach("W", serde_json::Value::Null, 2_000_000).unwrap();
+        let r:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":session,"revision":h.revision(),"requestId":"missing","operation":"workspaceSymbol","query":needle,"limit":100})).unwrap();
+        let page = collect(&p, &h, &r, &c);
+        assert!(
+            matches!(page.status, Status::Ok | Status::Partial),
+            "{page:?}"
+        );
+        page.items.into_iter().map(|i| i.uri).collect::<Vec<_>>()
+    };
+    assert_eq!(query("S", "un", false), [API, XL]);
+    rt.apply(&[Change::Saved {
+        uri: XL.into(),
+        text: Arc::from(files.0.docs[XL].as_ref()),
+    }])
+    .unwrap();
+    s.facts_batch(&[s.view(java.mapper_analysis(), XL).unwrap()], &c)
+        .unwrap();
+    rt.release_saved(&s, s.revision(), &[XL], &c).unwrap();
+    assert_eq!(query("S", "un", true), [API, XL]);
+    rt.apply(&[Change::Edit {
+        session: "S".into(),
+        document: Document {
+            uri: API.into(),
+            version: 2,
+        },
+        text: "interface Api {void ran();}".into(),
+    }])
+    .unwrap();
+    assert_eq!(query("S", "un", false), [XL]);
+    assert_eq!(query("S", "ran", false), [API]);
+    assert_eq!(query("B", "un", true), [API, XL]);
+}

@@ -123,3 +123,11 @@ let handle = provider.attach(workspace, serde_json::Value::Null, working_bytes)?
 直接方法（包括带参重载，引用从声明发起）的定义、实现、引用可使用候选。两类凭据分别核验，未证明的文件和草稿始终保留，所有命中仍需按现有解析器确认。其余请求继续完整求解。准备时两类范围分别遍历清单，热查询无需重建范围。运行 `cargo test --locked --features persistent --test persistent navigation::` 验证。
 
 Hosted 关系查询沿用同一份准备凭据。Java 提取配置切换到 `direct3`（记录类型参数与导入遮蔽，防止错误的子类型匹配），旧分区不能证明新键覆盖，首次索引需重建 Java 分区，v11 载荷和 Mapper 配置不变。按类型名取出可能的子类，再补齐祖先、签名、边界和同名遮蔽证据。简单名仅用于选文件，仍由原关系求解器核对完整类型并报告 Partial。未准备时完整遍历，凭据失效返回 Stale。
+
+### 工作区符号查询
+
+Windows 的 persistent 宿主在后台索引结束后，先调用 `prepare_navigation`，再调用 `prepare_symbols`。两次都传入同一会话与取消令牌。清单需为所有已保存输入实现 Core 的 `authorized_digest`，内容、成员、授权或监听可信度变化前必须退役对应 epoch。准备返回 false 时继续用原有完整查询，失效后重新绑定。不要在查询时重新准备。
+
+Java 的提取配置更新为 direct4，Mapper 更新为 direct2。原 v11 和 Mapper v1 完整事实结构不变。旧配置通过正常索引批次重建，无需清库。声明全名和紧凑展示记录由 Core 在原事实的同一事务保存。非空查询先对完整小写名称做包含匹配，然后按 URI 和声明顺序取出并验证结果，调用点不参与。POM 是模块上下文，配置属性按需读。草稿或任一分区缺少证明时走完整路径。
+
+H1 workspaceSymbol 仍返回原有 `nextCursor`，遍历到没有游标才结束。保留一份可替换的续页状态，切词或回放旧页不会复用不匹配的记录。语法缺口及 Mapper 歧义仍按原规则返回 Partial。
