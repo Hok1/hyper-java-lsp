@@ -365,7 +365,8 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
                 .unwrap();
             let block = pack(uri, &source(&mut parser, uri, text), c)?;
             out.candidate_keys(&[MARK.into()])?;
-            out.append(&block)
+            out.candidate_section(MARK, &block)?;
+            out.append(b"full")
         })
         .unwrap();
         let a = rt.session("A").unwrap();
@@ -381,11 +382,37 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
         let files = Arc::new(Files(true.into()));
         let old = a.handle_with_files(files.clone());
         assert!(
-            old.prepare_projection("A", &id, "old", &c)
-                .unwrap()
-                .is_none()
+            old.prepare_section("A", &id, "old", &c, &mut |_, _| Ok(
+                hyper_lsp_core::shared::ProjectionRole::Member
+            ))
+            .unwrap()
+            .is_none()
         );
-        let proof = old.prepare_projection("A", &id, MARK, &c).unwrap().unwrap();
+        let proof = old
+            .prepare_section("A", &id, MARK, &c, &mut |_, _| {
+                Ok(hyper_lsp_core::shared::ProjectionRole::Member)
+            })
+            .unwrap()
+            .unwrap();
+        let stopped = Cancellation::default();
+        let q = CandidateQuery {
+            session: "A",
+            revision: old.revision(),
+            analysis: &id,
+            proven_keys: Some(&[MARK.into()]),
+        };
+        let mut plan = old.plan_projection(&proof, MARK, q, &c).unwrap().unwrap();
+        assert!(matches!(
+            old.next_section(&proof, &mut plan, &stopped, &mut |_, _| {
+                stopped.cancel();
+                Ok(())
+            }),
+            Err(Error::Cancelled)
+        ));
+        assert!(
+            old.next_section(&proof, &mut plan, &c, &mut |_, _| panic!())
+                .is_err()
+        );
         let query = |h: &Handle,
                      session: &str,
                      scope: &CandidateScope,
@@ -398,7 +425,10 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
                 proven_keys: Some(&[MARK.into()]),
             };
             let mut staged = vec![];
-            let ok = h.visit_projected(scope, MARK, q, &c, &mut |uri, payload| {
+            let mut plan = h
+                .plan_projection(scope, MARK, q, &c)?
+                .ok_or(Error::Unavailable)?;
+            while h.next_section(scope, &mut plan, &c, &mut |uri, payload| {
                 let unit = match payload {
                     Projected::Saved(data) => unpack(uri, data, &c)?,
                     Projected::Draft => {
@@ -415,10 +445,7 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
                     files.0.store(false, Ordering::SeqCst);
                 }
                 Ok(())
-            })?;
-            if !ok {
-                return Err(Error::Unavailable);
-            }
+            })? {}
             Ok(staged)
         };
         assert_eq!(query(&old, "A", &proof, false).unwrap(), ["A"]);
@@ -437,7 +464,9 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
         assert_eq!(query(&new, "A", &rebound, false).unwrap(), ["B"]);
         let other = b.handle_with_files(files.clone());
         let clean = other
-            .prepare_projection("B", &id, MARK, &c)
+            .prepare_section("B", &id, MARK, &c, &mut |_, _| {
+                Ok(hyper_lsp_core::shared::ProjectionRole::Member)
+            })
             .unwrap()
             .unwrap();
         assert_eq!(query(&other, "B", &clean, false).unwrap(), ["A"]);
@@ -447,3 +476,6 @@ fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+include!("real_symbols.inc");
