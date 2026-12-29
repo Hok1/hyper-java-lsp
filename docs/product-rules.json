@@ -178,7 +178,7 @@
   {
     "rule": "workspace.symbols.18",
     "path": "src/adapter/hosted/symbols.rs",
-    "statement": "if let Some(saved) = slot.take().filter(|x| r.cursor.as_ref() == Some(&x.cursor)) {",
+    "statement": ".take()",
     "scope": "Embedded H1 workspace symbols with persistent Core",
     "unit": "URI, declaration or page state",
     "basis": "Q106 full results in stable URI and declaration order with bounded page retention",

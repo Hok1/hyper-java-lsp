@@ -127,3 +127,42 @@ fn refuse_unproven_symbol_blocks() {
         Err(Error::Cancelled)
     ));
 }
+
+#[test]
+fn resume_dense_rows_at_owner_boundaries() {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_java::LANGUAGE.into())
+        .unwrap();
+    let uri = "file:///a/A.java";
+    let text = (0..108)
+        .map(|i| format!("class C{i} {{void f(){{}} void f(int p){{}}}}"))
+        .collect::<String>();
+    let unit = source(&mut parser, uri, &text);
+    let c = Cancellation::default();
+    let block = pack(uri, &unit.sites, false, &c).unwrap();
+    for limit in [1, 100, 150] {
+        let mut expected = unit.sites.iter().filter(|s| !s.call);
+        let mut pos = None;
+        loop {
+            let mut n = 0;
+            codec::advance(uri, &block, &c, &mut pos, |row| {
+                if n == limit {
+                    return Ok(false);
+                }
+                let s = expected.next().unwrap();
+                assert_eq!(
+                    super::super::super::symbol_value(uri, &row.site()),
+                    super::super::super::symbol_value(uri, s)
+                );
+                n += 1;
+                Ok(true)
+            })
+            .unwrap();
+            if pos.is_none() {
+                break;
+            }
+        }
+        assert!(expected.next().is_none());
+    }
+}

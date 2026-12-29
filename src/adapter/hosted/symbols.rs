@@ -63,6 +63,7 @@ impl Partition {
     }
 }
 pub(super) struct Prepared {
+    identity: u64,
     parts: Vec<Partition>,
     configs: Vec<(String, Lease)>,
     gap: bool,
@@ -137,6 +138,7 @@ impl Prepared {
             return Err(Error::Stale);
         }
         Ok(Some(Self {
+            identity: generation(),
             parts,
             configs,
             gap,
@@ -156,6 +158,7 @@ struct Stream {
     done: bool,
 }
 pub(super) struct Resume {
+    identity: u64,
     cursor: String,
     streams: Vec<Stream>,
     config: usize,
@@ -191,39 +194,42 @@ impl Prepared {
         let mut slot = runtime.resume.lock().map_err(|_| Error::Unavailable)?;
         // One replaceable continuation, never a result list. Replaying an older
         // valid cursor starts a fresh ordered scan at its original offset.
-        let mut resume =
-            if let Some(saved) = slot.take().filter(|x| r.cursor.as_ref() == Some(&x.cursor)) {
-                page.matched = page.skip;
-                page.skip = 0;
-                saved
+        let mut resume = if let Some(saved) = slot
+            .take()
+            .filter(|x| self.identity == x.identity && r.cursor.as_ref() == Some(&x.cursor))
+        {
+            page.matched = page.skip;
+            page.skip = 0;
+            saved
+        } else {
+            let keys = [if page.needle.is_empty() {
+                MARK.into()
             } else {
-                let keys = [if page.needle.is_empty() {
-                    MARK.into()
+                page.needle.clone()
+            }];
+            let mut streams = Vec::new();
+            for part in &self.parts {
+                let q = part.query(&r.session_id, r.revision, Some(&keys));
+                let plan = if page.needle.is_empty() {
+                    h.plan_projection(&part.proof, MARK, q, c)?
                 } else {
-                    page.needle.clone()
-                }];
-                let mut streams = Vec::new();
-                for part in &self.parts {
-                    let q = part.query(&r.session_id, r.revision, Some(&keys));
-                    let plan = if page.needle.is_empty() {
-                        h.plan_projection(&part.proof, MARK, q, c)?
-                    } else {
-                        h.plan_names(&part.proof, MARK, q, c)?
-                    }
-                    .ok_or(Error::Unavailable)?;
-                    streams.push(Stream {
-                        plan,
-                        head: None,
-                        done: false,
-                    });
+                    h.plan_names(&part.proof, MARK, q, c)?
                 }
-                Resume {
-                    streams,
-                    config: 0,
-                    cursor: String::new(),
-                    config_head: None,
-                }
-            };
+                .ok_or(Error::Unavailable)?;
+                streams.push(Stream {
+                    plan,
+                    head: None,
+                    done: false,
+                });
+            }
+            Resume {
+                identity: self.identity,
+                streams,
+                config: 0,
+                cursor: String::new(),
+                config_head: None,
+            }
+        };
         loop {
             if c.cancelled() {
                 return Err(Error::Cancelled);
