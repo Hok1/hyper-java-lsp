@@ -166,3 +166,5 @@ fn resume_dense_rows_at_owner_boundaries() {
         assert!(expected.next().is_none());
     }
 }
+
+include!("real_symbols.inc");
