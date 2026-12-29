@@ -991,3 +991,96 @@ fn foreground_structure_before_index_survives_reopen() {
     assert_eq!(host.visits.load(Relaxed), 0);
     assert_eq!(rt.cache_stats().unwrap().writes, 0);
 }
+
+struct Symbols(Event);
+impl WorkspaceFiles for Symbols {
+    fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        self.0.visit(c, f)
+    }
+    fn read(&self, u: &str) -> Result<Arc<str>> {
+        self.0.read(u)
+    }
+    fn trusted_epoch(&self) -> Option<u64> {
+        self.0.trusted_epoch()
+    }
+    fn confirmed_digest(&self, u: &str) -> Result<Option<[u8; 32]>> {
+        self.0.confirmed_digest(u)
+    }
+    fn authorized_digest(&self, u: &str, e: u64) -> Result<Option<[u8; 32]>> {
+        if self.trusted_epoch() != Some(e) {
+            return Err(Error::Stale);
+        }
+        self.confirmed_digest(u)
+    }
+}
+
+#[test]
+fn ordered_symbols_after_reopen() {
+    let dir = super::Cache::new();
+    let c = Cancellation::default();
+    let files = Arc::new(Symbols(Event {
+        docs: BTreeMap::from([
+            (API.into(), "interface Api {void run();}".into()),
+            (Z.into(), BODY.into()),
+            (Y.into(), "// unrelated".into()),
+            (
+                XL.into(),
+                r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
+            ),
+        ]),
+        epoch: 1.into(),
+        calls: 0.into(),
+        visits: 0.into(),
+    }));
+    {
+        let rt = dir.open("W").unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        let s = rt.session("S").unwrap();
+        for (uri, text) in files.0.docs.iter().rev() {
+            rt.apply(&[Change::Saved {
+                uri: uri.clone(),
+                text: Arc::from(text.as_ref()),
+            }])
+            .unwrap();
+            let id = if uri == XL {
+                java.mapper_analysis()
+            } else {
+                java.analysis()
+            };
+            s.facts_batch(&[s.view(id, uri).unwrap()], &c).unwrap();
+            rt.release_saved(&s, s.revision(), &[uri], &c).unwrap();
+        }
+    }
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let mut provider = java.provider_with_files(rt.session("S").unwrap(), files.clone());
+    assert!(provider.prepare_navigation("S", &c).unwrap());
+    let h = provider
+        .attach("W", serde_json::Value::Null, 2_000_000)
+        .unwrap();
+    let mut r:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","revision":h.revision(),"requestId":"ordered","operation":"workspaceSymbol","query":"RuN","limit":1})).unwrap();
+    let before = files.0.visits.load(Relaxed);
+    for u in [API, XL, Z] {
+        let p = collect(&provider, &h, &r, &c);
+        assert_eq!(p.items.len(), 1, "{p:?}");
+        assert_eq!(p.items[0].uri, u);
+        assert_eq!(p.status == Status::Partial, u == XL);
+        assert_eq!(p.next_cursor.is_some(), u != Z);
+        r.cursor = p.next_cursor;
+    }
+    assert_eq!(files.0.visits.load(Relaxed), before, "no query inventory");
+    assert_eq!(rt.cache_stats().unwrap().hits, 0, "no full facts");
+    assert_eq!(java.parses(), 0);
+    let first = collect(&provider, &h, &r, &c);
+    r.cursor = first.next_cursor;
+    let stopped = Cancellation::default();
+    stopped.cancel();
+    assert_eq!(
+        collect(&provider, &h, &r, &stopped).status,
+        Status::Cancelled
+    );
+    files.0.epoch.store(0, Relaxed);
+    let expired = collect(&provider, &h, &r, &c);
+    assert!(expired.items.is_empty());
+    assert_ne!(expired.status, Status::Ok);
+}
