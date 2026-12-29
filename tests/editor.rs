@@ -2630,7 +2630,8 @@ fn cached_unit_does_not_authorize_unbudgeted_import_tree() {
         ),
     ])
     .unwrap();
-    let p = facts.provider(rt.session("S").unwrap());
+    let session = rt.session("S").unwrap();
+    let p = facts.provider(session.clone());
     let h = p.attach("W", serde_json::Value::Null, 4_000_000).unwrap();
     let epoch = || h.revision();
     let e = Editor::new(&h, "S", &epoch, Some(&p));
@@ -2653,7 +2654,15 @@ fn cached_unit_does_not_authorize_unbudgeted_import_tree() {
         )
     };
     assert_eq!(run().items.len(), 1);
+    // Keep both inputs active like a concurrent reader. Otherwise Core
+    // legitimately reclaims idle Units while trying to grant parser work.
     let parses = facts.parses();
+    let _active = [USE, "file:///fixture/a/ArrayList.java"].map(|uri| {
+        session
+            .facts(&session.view(facts.analysis(), uri).unwrap(), &c)
+            .unwrap()
+    });
+    assert_eq!(facts.parses(), parses);
     let held = budget
         .reserve(100_000_000 - budget.in_use() - 1_100_000)
         .unwrap();
