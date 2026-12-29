@@ -1094,6 +1094,7 @@ fn symbols_require_all_producers_and_never_expose_shadowed_names() {
     let c = Cancellation::default();
     let files = Arc::new(Symbols(Event {
         docs: BTreeMap::from([
+            (MID.into(), "abstract class Mid implements Api {}".into()),
             (API.into(), "interface Api {void run();}".into()),
             (
                 XL.into(),
@@ -1105,14 +1106,18 @@ fn symbols_require_all_producers_and_never_expose_shadowed_names() {
         visits: 0.into(),
     }));
     let s = rt.session("S").unwrap();
-    rt.apply(&[Change::Saved {
-        uri: API.into(),
-        text: Arc::from(files.0.docs[API].as_ref()),
-    }])
-    .unwrap();
-    s.facts_batch(&[s.view(java.analysis(), API).unwrap()], &c)
+    // Keep one unshadowed Java file so ordinary navigation can prepare
+    // even when the API is a draft. Section coverage must still fail.
+    for uri in [MID, API] {
+        rt.apply(&[Change::Saved {
+            uri: uri.into(),
+            text: Arc::from(files.0.docs[uri].as_ref()),
+        }])
         .unwrap();
-    rt.release_saved(&s, s.revision(), &[API], &c).unwrap();
+        s.facts_batch(&[s.view(java.analysis(), uri).unwrap()], &c)
+            .unwrap();
+        rt.release_saved(&s, s.revision(), &[uri], &c).unwrap();
+    }
     let query = |session: &str, needle: &str, ready: bool| {
         let mut p = java.provider_with_files(
             if session == "S" {
