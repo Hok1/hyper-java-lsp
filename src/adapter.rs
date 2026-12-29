@@ -184,7 +184,7 @@ fn symbol_value(uri: &str, x: &Site) -> Value {
 }
 
 pub struct Provider {
-    modules: maven::Modules,
+    modules: std::sync::Arc<maven::Modules>,
     generation: u64,
     overlays: HashMap<String, HashMap<String, (u64, Unit)>>,
     workspace: String,
@@ -253,7 +253,7 @@ pub fn from_sources(
     }
     modules.resolve();
     Ok(Provider {
-        modules,
+        modules: modules.into(),
         generation: 0,
         overlays: HashMap::new(),
         workspace: workspace.into(),

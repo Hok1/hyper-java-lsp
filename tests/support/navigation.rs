@@ -98,6 +98,15 @@ impl WorkspaceFiles for Event {
             "class Client { Contract api; void go(Concrete value){ api.apply(value); } }" => {
                 "def85cb2981278ee544561708da48caff297085fcafa5abb234d2c46c31a6173"
             }
+            r#"<project><groupId>p</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>p</groupId><artifactId>api</artifactId></dependency></dependencies></project>"# => {
+                "4149fcd7558692da5d38874433343cbbbbbdaef641bd553c5677ec7598bf875e"
+            }
+            r#"<project><groupId>p</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>p</groupId><artifactId>xxx</artifactId></dependency></dependencies></project>"# => {
+                "fa6fac16639e62d0390c49a04c73853b2158cfa23356ed2a80478d6c0a989bb9"
+            }
+            r#"<project><groupId>p</groupId><artifactId>api</artifactId></project>"# => {
+                "49fbc97e493e7238a8a37415039ba4a7ae3f8e7ff9d08c51d4adabeb10b5b9fb"
+            }
             _ => return Ok(None),
         };
         Ok(Some(std::array::from_fn(|i| {
@@ -992,12 +1001,15 @@ fn foreground_structure_before_index_survives_reopen() {
     assert_eq!(rt.cache_stats().unwrap().writes, 0);
 }
 
-struct Symbols(Event);
+struct Symbols(Event, AtomicUsize);
 impl WorkspaceFiles for Symbols {
     fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         self.0.visit(c, f)
     }
     fn read(&self, u: &str) -> Result<Arc<str>> {
+        if u.ends_with("/pom.xml") {
+            self.1.fetch_add(1, Relaxed);
+        }
         self.0.read(u)
     }
     fn trusted_epoch(&self) -> Option<u64> {
@@ -1018,20 +1030,23 @@ impl WorkspaceFiles for Symbols {
 fn ordered_symbols_after_reopen() {
     let dir = super::Cache::new();
     let c = Cancellation::default();
-    let files = Arc::new(Symbols(Event {
-        docs: BTreeMap::from([
-            (API.into(), "interface Api {void run();}".into()),
-            (Z.into(), BODY.into()),
-            (Y.into(), "// unrelated".into()),
-            (
-                XL.into(),
-                r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
-            ),
-        ]),
-        epoch: 1.into(),
-        calls: 0.into(),
-        visits: 0.into(),
-    }));
+    let files = Arc::new(Symbols(
+        Event {
+            docs: BTreeMap::from([
+                (API.into(), "interface Api {void run();}".into()),
+                (Z.into(), BODY.into()),
+                (Y.into(), "// unrelated".into()),
+                (
+                    XL.into(),
+                    r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
+                ),
+            ]),
+            epoch: 1.into(),
+            calls: 0.into(),
+            visits: 0.into(),
+        },
+        0.into(),
+    ));
     {
         let rt = dir.open("W").unwrap();
         let java = JavaFacts::install(&rt, 1_000_000).unwrap();
@@ -1087,24 +1102,135 @@ fn ordered_symbols_after_reopen() {
 }
 
 #[test]
+fn calibrated_maven_scope_reused_only_until_change() {
+    for client in [
+        "file:///fixture/app/src/main/java/Usage.java",
+        "file:///fixture/app/src/test/java/Usage.java",
+    ] {
+        check_calibrated_scope(client);
+    }
+}
+fn check_calibrated_scope(client: &str) {
+    const TARGET: &str = "file:///fixture/api/src/main/java/Api.java";
+    const APP: &str = "file:///fixture/app/pom.xml";
+    const LIB: &str = "file:///fixture/api/pom.xml";
+    let dir = super::Cache::new();
+    let rt = dir.open("W").unwrap();
+    let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+    let c = Cancellation::default();
+    let s = rt.session("S").unwrap();
+    let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::from([
+        (TARGET.into(), "interface Api {void run();}".into()),
+        (client.into(), CALL.into()),
+        (
+            LIB.into(),
+            r#"<project><groupId>p</groupId><artifactId>api</artifactId></project>"#.into(),
+        ),
+    ]);
+    for (u, t) in docs.iter().filter(|(u, _)| u.ends_with(".java")) {
+        rt.apply(&[Change::Saved {
+            uri: u.clone(),
+            text: Arc::from(t.as_ref()),
+        }])
+        .unwrap();
+        s.facts_batch(&[s.view(java.analysis(), u).unwrap()], &c)
+            .unwrap();
+        rt.release_saved(&s, s.revision(), &[u], &c).unwrap();
+    }
+    for (epoch, pom) in [
+        (
+            1,
+            r#"<project><groupId>p</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>p</groupId><artifactId>api</artifactId></dependency></dependencies></project>"#,
+        ),
+        (
+            2,
+            r#"<project><groupId>p</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>p</groupId><artifactId>xxx</artifactId></dependency></dependencies></project>"#,
+        ),
+    ] {
+        docs.insert(APP.into(), pom.into());
+        let files = Arc::new(Symbols(
+            Event {
+                docs: docs.clone(),
+                epoch: epoch.into(),
+                calls: 0.into(),
+                visits: 0.into(),
+            },
+            0.into(),
+        ));
+        let mut p = java.provider_with_files(s.clone(), files.clone());
+        assert!(p.prepare_navigation("S", &c).unwrap());
+
+        let h = p.attach("W", serde_json::Value::Null, 2_000_000).unwrap();
+        let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"pom","revision":h.revision(),"operation":"references","document":{"uri":TARGET,"version":1},"position":{"line":0,"character":20},"includeDeclaration":false,"limit":10})).unwrap();
+        let definition:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"forward","revision":h.revision(),"operation":"definition","document":{"uri":client,"version":1},"position":{"line":0,"character":CALL.find("run").unwrap()},"limit":10})).unwrap();
+        // Baseline and prepared mode must return identical production references.
+        // Only forward navigation and test callers currently enforce module reachability.
+        let run = |provider: &hyper_java_lsp::JavaProvider| {
+            let refs = collect(provider, &h, &q, &c);
+            let def = collect(provider, &h, &definition, &c);
+            for page in [&refs, &def] {
+                assert!(
+                    matches!(page.status, Status::Ok | Status::Partial),
+                    "{page:?}"
+                );
+                assert!(page.next_cursor.is_none());
+            }
+            if client.contains("/src/test/") {
+                assert_eq!(
+                    refs.items
+                        .iter()
+                        .map(|i| i.uri.as_str())
+                        .collect::<Vec<_>>(),
+                    if epoch == 1 { vec![client] } else { vec![] },
+                    "{refs:?}"
+                );
+            }
+            assert_eq!(
+                def.items.iter().map(|i| i.uri.as_str()).collect::<Vec<_>>(),
+                if epoch == 1 { vec![TARGET] } else { vec![] },
+                "{def:?}"
+            );
+            serde_json::to_value((refs, def)).unwrap()
+        };
+        let oracle = run(&p);
+        assert!(p.prepare_symbols("S", &c).unwrap());
+        let before = files.1.load(Relaxed);
+        for _ in 0..2 {
+            assert_eq!(run(&p), oracle);
+        }
+        assert_eq!(
+            files.1.load(Relaxed) - before,
+            0,
+            "no query-time POM reread"
+        );
+        files.0.epoch.store(0, Relaxed);
+        let rejected = collect(&p, &h, &q, &c);
+        assert!(rejected.items.is_empty() && rejected.status != Status::Ok);
+    }
+}
+
+#[test]
 fn symbols_require_all_producers_and_never_expose_shadowed_names() {
     let dir = super::Cache::new();
     let rt = dir.open("W").unwrap();
     let java = JavaFacts::install(&rt, 1_000_000).unwrap();
     let c = Cancellation::default();
-    let files = Arc::new(Symbols(Event {
-        docs: BTreeMap::from([
-            (MID.into(), "abstract class Mid implements Api {}".into()),
-            (API.into(), "interface Api {void run();}".into()),
-            (
-                XL.into(),
-                r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
-            ),
-        ]),
-        epoch: 1.into(),
-        calls: 0.into(),
-        visits: 0.into(),
-    }));
+    let files = Arc::new(Symbols(
+        Event {
+            docs: BTreeMap::from([
+                (MID.into(), "abstract class Mid implements Api {}".into()),
+                (API.into(), "interface Api {void run();}".into()),
+                (
+                    XL.into(),
+                    r#"<mapper namespace="Api"><select id="run">select 1</select></mapper>"#.into(),
+                ),
+            ]),
+            epoch: 1.into(),
+            calls: 0.into(),
+            visits: 0.into(),
+        },
+        0.into(),
+    ));
     let s = rt.session("S").unwrap();
     // Keep one unshadowed Java file so ordinary navigation can prepare
     // even when the API is a draft. Section coverage must still fail.

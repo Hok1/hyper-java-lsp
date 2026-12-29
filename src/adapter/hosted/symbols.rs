@@ -64,6 +64,7 @@ impl Partition {
 }
 pub(super) struct Prepared {
     identity: u64,
+    pub(super) modules: Option<(Arc<maven::Modules>, Lease)>,
     parts: Vec<Partition>,
     configs: Vec<(String, Lease)>,
     gap: bool,
@@ -79,6 +80,7 @@ impl Prepared {
         let revision = h.revision();
         let mut configs = Vec::new();
         let mut xml = false;
+        let mut poms = Vec::new();
         // An XML deferral is only valid if the companion scope below seals
         // *all* XML members. Neither proof is exposed to navigation.
         let Some(java) = h.prepare_section(session, shared.spec(), MARK, c, &mut |uri, _| {
@@ -93,8 +95,8 @@ impl Prepared {
                     h.reserve(uri.len() + std::mem::size_of::<(String, Lease)>())?,
                 ));
             } else if uri.ends_with("/pom.xml") {
-                // Digest and membership are checked by Core. POM model
-                // resolution cannot emit a declaration in workspaceSymbol.
+                // Only use these after the complete inventory has been sealed.
+                poms.push(uri.to_owned());
             } else {
                 return Ok(ProjectionRole::Unknown);
             }
@@ -126,6 +128,18 @@ impl Prepared {
                 id: shared.mapper_spec().clone(),
             });
         }
+        // Use the same order as the full engine, including duplicate GAVs.
+        // No text or partial model survives preparation. Navigation checks
+        // the same binding and revision both before and after resolution.
+        let modules = if poms.is_empty() {
+            None
+        } else {
+            match prepare_modules(h, session, revision, poms, c) {
+                Ok(model) => Some(model),
+                Err(Error::BudgetExceeded) => None,
+                Err(e) => return Err(e),
+            }
+        };
         // Syntax errors anywhere affect every H1 page, even a full first page.
         let java = &parts[0];
         let gap_keys = [GAP.into()];
@@ -139,6 +153,7 @@ impl Prepared {
         }
         Ok(Some(Self {
             identity: generation(),
+            modules,
             parts,
             configs,
             gap,
@@ -330,4 +345,38 @@ impl JavaProvider {
             Err(e) => Err(e),
         }
     }
+}
+
+// Apply the ordinary engine input allowance during background construction,
+// then replace its temporary leases with the resolved model's capacities.
+fn prepare_modules(
+    h: &dyn HostServices,
+    session: &str,
+    revision: u64,
+    poms: Vec<String>,
+    c: &Cancellation,
+) -> Result<(Arc<maven::Modules>, Lease)> {
+    let mut model = maven::Modules::default();
+    let mut work = Vec::new();
+    for uri in poms {
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let snap = h.read(session, &uri)?;
+        if snap.revision != revision {
+            return Err(Error::Stale);
+        }
+        let bytes = snap
+            .text
+            .len()
+            .saturating_mul(6)
+            .saturating_add(1024)
+            .saturating_add(uri.len());
+        work.push(h.reserve(bytes)?);
+        model.add(&uri, &snap.text);
+    }
+    model.resolve();
+    drop(work);
+    let lease = h.reserve(model.retained_bytes())?;
+    Ok((Arc::new(model), lease))
 }

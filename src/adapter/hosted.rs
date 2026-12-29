@@ -272,6 +272,18 @@ impl JavaProvider {
                 } else {
                     BTreeMap::<String, Unit>::new()
                 };
+            #[cfg(all(windows, feature = "persistent"))]
+            let prepared = if used_proof {
+                self.covered
+                    .as_ref()
+                    .and_then(|i| i.symbols.as_ref())
+                    .and_then(|s| s.modules.as_ref())
+                    .map(|(model, _)| model.clone())
+            } else {
+                None
+            };
+            #[cfg(not(all(windows, feature = "persistent")))]
+            let prepared: Option<Arc<maven::Modules>> = None;
             let mut modules = maven::Modules::default();
             let mut parser = Parser::new();
             parser
@@ -329,7 +341,7 @@ impl JavaProvider {
                 }
             };
             for uri in inputs.keys().chain(first.iter()).chain(streamed.iter()) {
-                if !supported(uri) {
+                if !supported(uri) || (prepared.is_some() && uri.ends_with("/pom.xml")) {
                     continue;
                 }
                 #[cfg(all(windows, feature = "persistent"))]
@@ -415,7 +427,12 @@ impl JavaProvider {
                 };
                 accept(&mut files, uri, unit, &mut method)?;
             }
-            modules.resolve();
+            let modules = if let Some(model) = prepared {
+                model
+            } else {
+                modules.resolve();
+                Arc::new(modules)
+            };
             let engine = Provider {
                 files,
                 modules,
