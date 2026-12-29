@@ -578,7 +578,6 @@ impl Shared {
         if c.cancelled() {
             return Err(Error::Cancelled);
         }
-        let _work = h.reserve(self.working_bytes)?;
         let cached;
         let source;
         let _lease;
@@ -605,6 +604,9 @@ impl Shared {
         if c.cancelled() {
             return Err(Error::Cancelled);
         }
+        // A verified row above only needs the source and fact leases.
+        // Acquire parser scratch after a miss and before counting/building.
+        let _work = h.reserve(self.working_bytes)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         let tree = parser
             .parse(snap.text.as_bytes(), None)
@@ -772,3 +774,7 @@ fn inline_keys(unit: &Unit, file: &views::File) -> Result<Vec<String>> {
     file.relation_keys(&mut keys);
     Ok(keys.into_iter().collect())
 }
+
+#[cfg(all(test, windows, feature = "persistent"))]
+#[path = "../../../tests/support/parser_admission.rs"]
+mod parser_admission;
