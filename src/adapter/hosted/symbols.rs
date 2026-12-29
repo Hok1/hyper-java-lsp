@@ -134,20 +134,8 @@ impl Prepared {
         let modules = if poms.is_empty() {
             None
         } else {
-            let mut model = maven::Modules::default();
-            for uri in poms {
-                if c.cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let snap = h.read(session, &uri)?;
-                if snap.revision != revision {
-                    return Err(Error::Stale);
-                }
-                model.add(&uri, &snap.text);
-            }
-            model.resolve();
-            match h.reserve(model.retained_bytes()) {
-                Ok(lease) => Some((Arc::new(model), lease)),
+            match prepare_modules(h, session, revision, poms, c) {
+                Ok(model) => Some(model),
                 Err(Error::BudgetExceeded) => None,
                 Err(e) => return Err(e),
             }
@@ -357,4 +345,38 @@ impl JavaProvider {
             Err(e) => Err(e),
         }
     }
+}
+
+// Apply the ordinary engine input allowance during background construction,
+// then replace its temporary leases with the resolved model's capacities.
+fn prepare_modules(
+    h: &dyn HostServices,
+    session: &str,
+    revision: u64,
+    poms: Vec<String>,
+    c: &Cancellation,
+) -> Result<(Arc<maven::Modules>, Lease)> {
+    let mut model = maven::Modules::default();
+    let mut work = Vec::new();
+    for uri in poms {
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let snap = h.read(session, &uri)?;
+        if snap.revision != revision {
+            return Err(Error::Stale);
+        }
+        let bytes = snap
+            .text
+            .len()
+            .saturating_mul(6)
+            .saturating_add(1024)
+            .saturating_add(uri.len());
+        work.push(h.reserve(bytes)?);
+        model.add(&uri, &snap.text);
+    }
+    model.resolve();
+    drop(work);
+    let lease = h.reserve(model.retained_bytes())?;
+    Ok((Arc::new(model), lease))
 }

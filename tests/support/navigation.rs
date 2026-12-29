@@ -1158,6 +1158,11 @@ fn calibrated_maven_scope_reused_only_until_change() {
         let before = files.1.load(Relaxed);
         for _ in 0..2 {
             let page = collect(&p, &h, &q, &c);
+            assert!(
+                matches!(page.status, Status::Ok | Status::Partial),
+                "{page:?}"
+            );
+            assert!(page.next_cursor.is_none());
             assert_eq!(
                 page.items
                     .iter()
