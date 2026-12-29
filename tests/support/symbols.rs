@@ -305,3 +305,145 @@ fn refuse_unproven_symbol_blocks() {
     ));
     assert!(matches!(pack(uri, &unit, &c), Err(Error::Cancelled)));
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn sealed_symbols_shadow_saved_and_discard_retired_visits() {
+    use hyper_lsp_core::{
+        Budget, Change, Document,
+        shared::{Analysis, CandidateQuery, CandidateScope, Projected, Runtime, WorkspaceFiles},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const URI: &str = "file:///fixture/A.java";
+    const TEXT: &str = "class A {}";
+    const MARK: &str = "fixture/java-symbols/v1";
+    struct Files(AtomicBool);
+    impl WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(URI)
+        }
+        fn read(&self, _: &str) -> Result<Arc<str>> {
+            panic!("saved body should not be read")
+        }
+        fn trusted_epoch(&self) -> Option<u64> {
+            self.0.load(Ordering::SeqCst).then_some(1)
+        }
+        fn authorized_digest(&self, u: &str, e: u64) -> Result<Option<[u8; 32]>> {
+            if u != URI || Some(e) != self.trusted_epoch() {
+                return Err(Error::Denied);
+            }
+            Ok(Some([
+                16, 115, 16, 209, 102, 142, 9, 65, 40, 78, 117, 149, 87, 61, 119, 120, 141, 16,
+                149, 154, 145, 214, 235, 26, 83, 192, 59, 79, 171, 160, 188, 151,
+            ]))
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "java-symbols-{}-{}",
+        std::process::id(),
+        generation()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    {
+        let rt = Runtime::open_cached(
+            "W",
+            "file:///fixture/",
+            Arc::new(Budget::new(8_000_000)),
+            &path,
+            8_000_000,
+        )
+        .unwrap();
+        let id = Analysis {
+            provider: "fixture".into(),
+            version: 1,
+            config: "symbols".into(),
+        };
+        rt.install_elastic(id.clone(), |uri, text, c, out| {
+            let mut parser = Parser::new();
+            parser
+                .set_language(&tree_sitter_java::LANGUAGE.into())
+                .unwrap();
+            let block = pack(uri, &source(&mut parser, uri, text), c)?;
+            out.candidate_keys(&[MARK.into()])?;
+            out.append(&block)
+        })
+        .unwrap();
+        let a = rt.session("A").unwrap();
+        let b = rt.session("B").unwrap();
+        let c = Cancellation::default();
+        rt.apply(&[Change::Saved {
+            uri: URI.into(),
+            text: TEXT.into(),
+        }])
+        .unwrap();
+        a.facts(&a.view(&id, URI).unwrap(), &c).unwrap();
+        rt.release_saved(&a, a.revision(), &[URI], &c).unwrap();
+        let files = Arc::new(Files(true.into()));
+        let old = a.handle_with_files(files.clone());
+        assert!(
+            old.prepare_projection("A", &id, "old", &c)
+                .unwrap()
+                .is_none()
+        );
+        let proof = old.prepare_projection("A", &id, MARK, &c).unwrap().unwrap();
+        let query = |h: &Handle,
+                     session: &str,
+                     scope: &CandidateScope,
+                     retire: bool|
+         -> Result<Vec<String>> {
+            let q = CandidateQuery {
+                session,
+                revision: h.revision(),
+                analysis: &id,
+                proven_keys: Some(&[MARK.into()]),
+            };
+            let mut staged = vec![];
+            let ok = h.visit_projected(scope, MARK, q, &c, &mut |uri, payload| {
+                let unit = match payload {
+                    Projected::Saved(data) => unpack(uri, data, &c)?,
+                    Projected::Draft => {
+                        let snap = h.read(session, uri)?;
+                        let mut parser = Parser::new();
+                        parser
+                            .set_language(&tree_sitter_java::LANGUAGE.into())
+                            .unwrap();
+                        source(&mut parser, uri, &snap.text)
+                    }
+                };
+                staged.extend(unit.sites.into_iter().filter(|s| !s.call).map(|s| s.name));
+                if retire {
+                    files.0.store(false, Ordering::SeqCst);
+                }
+                Ok(())
+            })?;
+            if !ok {
+                return Err(Error::Unavailable);
+            }
+            Ok(staged)
+        };
+        assert_eq!(query(&old, "A", &proof, false).unwrap(), ["A"]);
+        rt.apply(&[Change::Edit {
+            session: "A".into(),
+            document: Document {
+                uri: URI.into(),
+                version: 2,
+            },
+            text: "class B {}".into(),
+        }])
+        .unwrap();
+        assert!(query(&old, "A", &proof, false).is_err());
+        let new = a.handle_with_files(files.clone());
+        let rebound = new.rebind_candidates("A", &proof, &c).unwrap().unwrap();
+        assert_eq!(query(&new, "A", &rebound, false).unwrap(), ["B"]);
+        let other = b.handle_with_files(files.clone());
+        let clean = other
+            .prepare_projection("B", &id, MARK, &c)
+            .unwrap()
+            .unwrap();
+        assert_eq!(query(&other, "B", &clean, false).unwrap(), ["A"]);
+        assert!(query(&other, "B", &clean, true).is_err());
+        rt.revoke();
+        assert!(query(&new, "A", &rebound, false).is_err());
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
