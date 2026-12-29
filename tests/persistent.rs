@@ -4,7 +4,6 @@ use hyper_lsp_core::{hosted::Hosted, shared::Runtime, *};
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -38,40 +37,63 @@ impl Drop for Cache {
     }
 }
 #[test]
-fn cli_restart() {
+fn sdk_sample_restart() {
     let dir = Cache::new();
-    let root = std::fs::canonicalize("tests/sample").unwrap();
-    let mut r =
-        serde_json::from_str::<Value>(include_str!("../docs/fixtures.json")).unwrap()["request"]
-            .take();
-    r["document"]["uri"] = url::Url::from_directory_path(&root)
-        .unwrap()
-        .join("app/src/main/java/Caller.java")
-        .unwrap()
-        .to_string()
-        .into();
-    let req = dir.0.join("query.json");
-    std::fs::write(&req, r.to_string()).unwrap();
-    for (cmd, parses, hits) in [("index", 3, 0), ("query", 0, 3)] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hyper-java-lsp"))
-            .arg(cmd)
-            .arg("--root")
-            .arg(&root)
-            .arg("--cache-dir")
-            .arg(&dir.0)
-            .args(["--scope", "W1", "--json", "--request"])
-            .arg(&req)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{:?}", out);
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(result["status"], "ok");
-        if cmd == "query" {
-            assert_eq!(result["items"][0]["range"]["start"]["character"], 21);
-        }
-        let stats: Value = serde_json::from_slice(&out.stderr).expect("cache statistics");
-        assert_eq!(stats["parses"], parses);
-        assert_eq!(stats["hits"], hits);
+    let files = [
+        ("pom.xml", include_str!("sample/pom.xml")),
+        ("app/pom.xml", include_str!("sample/app/pom.xml")),
+        ("api/pom.xml", include_str!("sample/api/pom.xml")),
+        (
+            "api/src/main/java/Api.java",
+            include_str!("sample/api/src/main/java/Api.java"),
+        ),
+        (
+            "app/src/main/java/Caller.java",
+            include_str!("sample/app/src/main/java/Caller.java"),
+        ),
+        (
+            "app/src/main/java/Service.java",
+            include_str!("sample/app/src/main/java/Service.java"),
+        ),
+    ];
+    let fixture: Value = serde_json::from_str(include_str!("../docs/fixtures.json")).unwrap();
+    let mut req: Request = serde_json::from_value(fixture["request"].clone()).unwrap();
+    req.document.as_mut().unwrap().uri = "file:///fixture/app/src/main/java/Caller.java".into();
+    for (parses, hits) in [(3, 0), (0, 3)] {
+        let rt = dir.open("W1").unwrap();
+        let java = JavaFacts::install(&rt, 1_000_000).unwrap();
+        rt.apply(&files.map(|(path, text)| Change::Saved {
+            uri: format!("file:///fixture/{path}"),
+            text: text.into(),
+        }))
+        .unwrap();
+        let session = rt.session("S1").unwrap();
+        let cancel = Cancellation::default();
+        let views = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".java"))
+            .map(|(path, _)| {
+                session
+                    .view(java.analysis(), &format!("file:///fixture/{path}"))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        session.facts_batch(&views, &cancel).unwrap();
+        assert_eq!(java.parses(), parses);
+        assert_eq!(rt.cache_stats().unwrap().hits, hits);
+        let java = java.provider(session);
+        let h = java.attach("W1", Value::Null, 4_000_000).unwrap();
+        req.revision = h.revision();
+        let page = collect(&java, &h, &req, &cancel);
+        assert_eq!(page.status, Status::Ok, "{page:?}");
+        assert_eq!(page.items.len(), 1);
+        let item = &page.items[0];
+        assert_eq!(item.uri, "file:///fixture/api/src/main/java/Api.java");
+        assert_eq!(
+            (item.range.start.character, item.range.end.character),
+            (21, 24)
+        );
+        java.release(&h, None, "done");
     }
 }
 #[test]

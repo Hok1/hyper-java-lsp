@@ -22,7 +22,7 @@ let handle = provider.attach("W", serde_json::Value::Null, 4_000_000)?;
 
 [JavaFacts](../src/adapter/hosted/shared.rs) 以 java / 编码 1 / tree-sitter-java 0.23.5 / null 配置注册。计数器在真实 Parser::parse 前递增。一次未命中建立一棵树，分别遍历提取普通 Unit 和 Hosted File，树随后释放。Java 私有内存编码以 4 字节边界分开两段 JSON。只解码所需段，重新绑定当前文档版本。H1 仍返回名称选区，完整范围和签名由 structure 返回。无新协议字段。输出有界，单文件最大 512 KiB，工作量预估 65536 + 32 × 源字节，编码限额为工作量租约的一半，超限拒绝。第三方堆分配不是硬限额。
 
-[共享 H1](../src/adapter/hosted.rs) 的 documentSymbol 只读取目标，不枚举其他文件。普通导航与路由使用同一 Java 提取结果，解码后的 engine 在请求结束释放。只有旧构造路径保留 Cached。共享 [structure/relations](../src/adapter/hosted/views.rs) 复用声明段。关系仍逐页枚举、校验、解码和绑定，Partial 原因保留。普通跨文件查询仍枚举并复核输入；POM、Mapper XML 和配置在共享模式按请求重建。未统一跨文件求解、持久化、重启复用、外部源码读取或旧 submit。运行时当前持有已输入的基础文本；未证明大工作区的内存上限。旧 JavaProvider::new、独立库和 CLI 继续可用。
+[共享 H1](../src/adapter/hosted.rs) 的 documentSymbol 只读取目标，不枚举其他文件。普通导航与路由使用同一 Java 提取结果，解码后的 engine 在请求结束释放。只有旧构造路径保留 Cached。共享 [structure/relations](../src/adapter/hosted/views.rs) 复用声明段。关系仍逐页枚举、校验、解码和绑定，Partial 原因保留。普通跨文件查询仍枚举并复核输入；POM、Mapper XML 和配置在共享模式按请求重建。未统一跨文件求解、持久化、重启复用、外部源码读取或旧 submit。运行时当前持有已输入的基础文本；未证明大工作区的内存上限。旧 JavaProvider::new 和独立库接口继续可用。
 
 ## 失败与验证
 
@@ -33,8 +33,8 @@ let handle = provider.attach("W", serde_json::Value::Null, 4_000_000)?;
 
 ~~~sh
 cargo fmt --all -- --check
-cargo clippy -j1 --offline --locked --test shared_java --test hosted --test core_host --test navigation --test query_coverage --test semantics --test process -- -D warnings
-cargo test -j1 --offline --locked --test shared_java --test hosted --test core_host --test navigation --test query_coverage --test semantics --test process -- --test-threads=1
+cargo clippy -j1 --offline --locked --test shared_java --test hosted --test core_host --test navigation --test query_coverage --test semantics -- -D warnings
+cargo test -j1 --offline --locked --test shared_java --test hosted --test core_host --test navigation --test query_coverage --test semantics -- --test-threads=1
 python scripts/hosted-memory.py
 ~~~
 

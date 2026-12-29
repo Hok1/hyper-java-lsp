@@ -6,7 +6,7 @@ Java 代码 `3cbe0007ccbfc7013ce4b78dd7c9be329f0c6f29`。Cargo.toml 和 Cargo.lo
 
 ## 接入
 
-沿用同一 JavaProvider 实例与 attach 句柄。[局部示例](../tests/hosted.rs) 和 [实现](../src/adapter/hosted/views.rs) 使用独立 HostedProvider。旧 H1、LanguageProvider、CLI、Spring 路由不改。
+沿用同一 JavaProvider 实例与 attach 句柄。[局部示例](../tests/hosted.rs) 和 [实现](../src/adapter/hosted/views.rs) 使用独立 HostedProvider。旧 H1、LanguageProvider、Spring 路由不改。
 
 ```rust
 let view = hyper_lsp_core::hosted::Hosted::new(&handle, session, &epoch, Some(&java));
@@ -32,4 +32,4 @@ cargo clippy -j1 --locked --offline --test hosted --test core_host --test query_
 cargo test -j1 --locked --offline --test hosted --test core_host --test query_coverage --test semantics -q
 ```
 
-格式与 Clippy 通过。4 + 10 + 4 + 21 = 39 项通过，含旧导航和 Spring 路由。未复跑真实工程、G2 全量配对、全套 CLI、压力或 Desktop 联调。
+格式与 Clippy 通过。4 + 10 + 4 + 21 = 39 项通过，含旧导航和 Spring 路由。未复跑真实工程、G2 全量配对、压力或 Desktop 联调。

@@ -11,11 +11,10 @@ Windows 10.0.26300 x86_64 MSVC，i5-12500H。rustc / cargo 1.97.1，Clippy 0.1.9
 | `cargo fmt --all -- --check` | 通过 |
 | `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | 通过 |
 | `cargo test --workspace --locked --offline` | 24 个库集成测试及 8 个进程测试通过。单元和文档测试各 0 个 |
-| `cargo build --release --offline --locked --lib --bins --examples` | 成功。Windows 链接器输出创建导入库的提示，rustc 报 linker_messages 警告。exe 1,390,592 字节，未压缩 |
-| README 的 index 和 query | 3 个 Java 文件，目标 Api.run [21,24)，符合样例 |
+| `cargo build --release --offline --locked --lib --examples` | 成功。Windows 链接器输出创建导入库的提示，rustc 报 linker_messages 警告 |
 | `./scripts/measure.ps1` | 运行 release 示例，覆盖写入 [measurements.json](measurements.json)，保留 [优化前基线](baseline.json) |
 
-[共用夹具](fixtures.json)中 request 对应 response，implementation 对应 expectedImplementation。routes 仅生成第一条 Java 定义，Web 调用与双向匹配交给相应仓库。实际双模块样例在 [tests/sample](../tests/sample)，接口、实现和调用的文件 URI 按根替换。stdio 测了握手、关闭、全量打开覆盖、落盘确认和跨页引用。未执行工程构建脚本或启动 Maven。
+[共用夹具](fixtures.json)中 request 对应 response，implementation 对应 expectedImplementation。routes 仅生成第一条 Java 定义，Web 调用与双向匹配交给相应仓库。实际双模块样例在 [tests/sample](../tests/sample)，接口、实现和调用的文件 URI 按根替换。未执行工程构建脚本或启动 Maven。
 
 ## 原始采样摘要
 
@@ -31,5 +30,5 @@ Windows 10.0.26300 x86_64 MSVC，i5-12500H。rustc / cargo 1.97.1，Clippy 0.1.9
 - 仅做静态近似。定义按可见性与接收者过滤，尚无完整 Java 类型系统、通配及静态导入、构造器、泛型替换、装箱优先级、覆盖分派和代理链分析。字段顺序、同名与多模块冲突仍可能误跳。语法错误和缺依赖未必都标记 partial。未达到准确率验收。
 - POM 暂无完整父模型、属性、BOM、dependencyManagement、本地仓库、JDK 与 JAR 分析。未授权也未读取外部依赖。没有完整与空仓库的对照。
 - Spring 多 Bean 只给候选。Qualifier、Primary、构造器注入、配置键、复杂映射、Lombok Builder 和 MyBatis resultMap、动态 SQL 等未完成。Mapper 使用只读 XML，不启用 DTD 解析。路由不发网络请求。
-- 扫描和查询为同步内存实现。没有持久化热重启、增量文件事件、删除重命名校准、Core 租约或进程内抢占。库可取消，stdio 暂不支持请求中断、增量文本或全部 H1 操作。未知文件需重建。CLI 单次调用使用传入身份，跨进程快照有效性由调用方保证。路径检查不提供针对并发恶意目录替换的沙箱。
+- 扫描和查询为同步内存实现。没有持久化热重启、增量文件事件、删除重命名校准、Core 租约或进程内抢占。库可取消。
 - 真实 PetClinic、mall、RuoYi-Vue、IDEA 对照、Worktree 和 Desktop 联调、断网沙箱、Linux/macOS、远程 CI、打包和许可证全文复核均未验证。已提供跨平台工作流，未推送、打标签或发布。

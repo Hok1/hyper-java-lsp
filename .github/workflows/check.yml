@@ -35,6 +35,8 @@ jobs:
       - name: Verify single locked Core for Windows
         shell: pwsh
         run: |
+          $java = (cargo metadata --no-deps --format-version 1 --locked --offline | ConvertFrom-Json).packages | Where-Object name -eq 'hyper-java-lsp'
+          if ($LASTEXITCODE -or !$java -or !($java.targets | Where-Object { 'lib' -in $_.kind }) -or ($java.targets | Where-Object { 'bin' -in $_.kind })) { throw 'Expected an embedded Java library without binary targets' }
           $rev = (Get-Content docs/CORE_REVISION -Raw).Trim()
           $source = "git+https://github.com/Hok1/hyper-lsp-core?rev=$rev#$rev"
           foreach ($features in @('', 'persistent', 'sources-jar', 'persistent,sources-jar')) {
@@ -67,7 +69,15 @@ jobs:
           Write-Output "java-dense sampled_peak_ws_bytes=$peak"
           exit $p.ExitCode
       - run: cargo test --workspace --all-features --locked --offline
-      - run: cargo build --release --locked --offline --lib --bins --examples
+      - run: cargo build --release --locked --offline --lib --examples
+      - name: Verify embedded Hosted examples
+        shell: pwsh
+        run: |
+          $source = 'interface I { void run(); } class A implements I { public void run(){} }'
+          $core = & ./target/release/examples/hosted_core.exe $source
+          if ($LASTEXITCODE -or $core -ne '0 0') { throw 'Core sample failed' }
+          $java = & ./target/release/examples/hosted_java.exe $source
+          if ($LASTEXITCODE -or $java -ne '4 4') { throw 'Java Hosted sample failed' }
       - shell: bash
         run: cargo run --quiet --release --offline --locked --example measure -- 1000 > smoke.json
       - uses: actions/upload-artifact@v4

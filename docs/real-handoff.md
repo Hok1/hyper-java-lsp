@@ -11,7 +11,7 @@
 
 [人工选点](../tests/real.json)总计 47 个，覆盖 27 个定义、13 个实现、5 个引用集合和 2 个路由。固定 SHA，行号从 1 开始，程序从指定行寻找标识符并计算 UTF-16 区间，核对目标 URI、起止坐标、状态与置信度。引用排除声明，期望 6 个调用，实际 6 个，交集 6 个。单目标误跳、漏查、无结果、仅推断候选和错误候选均为 0。两个多目标集合分别是 RuoYi 的两处调用、mall 的两个 Controller，单列核对。重复十次不扩充分母。样本集中于品牌和用户链路，不能外推为总体精度达标。
 
-- mall 的 listAllBrand 从 Controller 第 32 行定位接口第 17 行和实现第 31 行。deleteBrand 分别定位 Long 与 List<Long>，排除演示模块。独立 [Worktree 记录](worktrees.json)验证原根、插入五行的根、原根依次返回 17、22、17，核对绝对文件 URI。使用两个真实 Git Worktree，按 Java/XML 路径检出，三次独立 CLI 进程。另测同一 Provider 两会话的未保存覆盖。
+- mall 的 listAllBrand 从 Controller 第 32 行定位接口第 17 行和实现第 31 行。deleteBrand 分别定位 Long 与 List<Long>，排除演示模块。独立 [Worktree 记录](worktrees.json)验证原根、插入五行的根、原根依次返回 17、22、17，核对绝对文件 URI。使用两个真实 Git Worktree，按 Java/XML 路径检出，三次历史进程测量。另测同一 Provider 两会话的未保存覆盖。
 - RuoYi 的 Controller 第 64 行、接口第 20 行、实现第 77 行、Mapper 第 21 行和 XML 第 60 行均命中。第 246 行通过泛型参数 T 绑定 this，落到第 77 行。第 515 行由嵌套调用返回值解析 Mapper 参数。
 - 首次用例失败包括 long 与 Long 分派、Integer 拆箱、泛型代理链、增强 for 循环变量和跨模块测试依赖。回归覆盖见 [语义测试](../tests/semantics.rs) 和 [实测程序](../examples/real.rs)。
 
@@ -44,18 +44,14 @@ curl.exe -fL "https://codeload.github.com/yangzongzhuan/RuoYi-Vue/tar.gz/$ruoyi"
 foreach ($name in 'mall','RuoYi-Vue') {
   tar -xf "target/real/$name.tar.gz" -C target/real --include '*.java' --include '*.xml' --include '*.properties' --include '*.yml'
 }
-git init --bare target/real/mall.git
-git -C target/real/mall.git remote add origin https://github.com/macrozheng/mall.git
-git -C target/real/mall.git fetch --no-tags --depth=1 origin $mall
 cargo fetch --locked
 cargo fmt --all -- --check
 foreach ($mode in '--no-default-features','--all-features') {
   cargo clippy --workspace --offline --locked --all-targets $mode -- -D warnings
   cargo test --offline --locked --workspace $mode
 }
-cargo build --release --locked --offline --lib --bins --examples
+cargo build --release --locked --offline --lib --examples
 ./scripts/real.ps1
-./scripts/worktrees.ps1
 ~~~
 
 实际获取 mall 还用了 Git 部分克隆。首次短 SHA ZIP 超时，最终分析使用完整 SHA 的 tar.gz。工作树使用 Git 同提交的 Java/XML 文件。两份报告会在复跑时覆盖。格式、两套 Clippy、默认 54 项与全功能 55 项集成测试、默认 release 均通过。单元与文档测试各 0 项。MSVC 链接器产生创建导入库的 linker_messages 提示。全平台依赖清单的第一次离线 metadata 缺 arbitrary，cargo fetch 补齐锁定包后重新生成成功。
@@ -66,4 +62,4 @@ cargo build --release --locked --offline --lib --bins --examples
 - Maven 支持工程内坐标、父属性、部分 dependencyManagement、BOM scope 和 test 可见性。尚无完整版本仲裁、profiles、exclusions、optional 和外部父模型。缺失 POM 或依赖时仍可能漏查或误跳。
 - 新增显式静态导入、构造器、限定类型参数、装拆箱、部分泛型容器、方法返回值、继承实现、类型引用。仍缺完整 JLS 重载优先级、通配导入、泛型约束、跨层调用引用、任意局部变量流分析。
 - Spring 支持限定名、Primary、注解构造器和 Bean 工厂的静态子集。application 文件仅提取简单键，宽松匹配，多环境保留候选。没有完整 YAML 语法或运行时 Profile 求值。Lombok 支持常见 fluent、Builder 和 Slf4j 跳转，未覆盖全部生成构造器和自定义模式。MyBatis 支持语句、include、resultMap、部分全限定类型、属性及简单参数，动态 SQL、类型别名和嵌套表达式仍不完整。
-- 暂未接入 Core 共享缓存、租约、增量文件生命周期及进程抢占。标准 LSP 仍限定义、实现、引用和全文同步。未验证远程 CI、macOS/Linux、Desktop、IDEA、大规模精度集及发布包。未推送、发布或修改公共协议。
+- 暂未接入 Core 共享缓存、租约、增量文件生命周期及进程抢占。未验证远程 CI、macOS/Linux、Desktop、IDEA、大规模精度集及发布包。未推送、发布或修改公共协议。

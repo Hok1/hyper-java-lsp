@@ -21,9 +21,3 @@ strip = true
 [features]
 persistent = ["hyper-lsp-core/sqlite"]
 sources-jar = ["dep:zip"]
-
-[profile.compact]
-inherits = "release"
-opt-level = "z"
-lto = "fat"
-codegen-units = 1
