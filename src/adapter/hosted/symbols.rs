@@ -165,7 +165,7 @@ pub(super) struct Resume {
     config_head: Option<Pending>,
 }
 impl Stream {
-    fn fill(&mut self, h: &dyn HostServices, part: &Partition, c: &Cancellation) -> Result<()> {
+    fn fill(&mut self, h: &Handle, part: &Partition, c: &Cancellation) -> Result<()> {
         if self.done || self.head.is_some() {
             return Ok(());
         }
