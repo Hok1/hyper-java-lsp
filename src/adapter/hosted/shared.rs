@@ -772,3 +772,7 @@ fn inline_keys(unit: &Unit, file: &views::File) -> Result<Vec<String>> {
     file.relation_keys(&mut keys);
     Ok(keys.into_iter().collect())
 }
+
+#[cfg(all(test, windows, feature = "persistent"))]
+#[path = "../../../tests/support/parser_admission.rs"]
+mod parser_admission;
