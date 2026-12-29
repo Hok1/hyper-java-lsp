@@ -1,3 +1,4 @@
+use super::admission;
 use super::{JavaProvider, Unit, views};
 use hyper_lsp_core::{
     Cancellation, Document, Error, Handle, Result,
@@ -80,7 +81,7 @@ impl JavaFacts {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
-            let _work = out.scratch(working_bytes)?;
+            let _work = out.scratch(admission::estimate(text, working_bytes, c)?)?;
             let mut parser = tree_sitter::Parser::new();
             parser
                 .set_language(&tree_sitter_java::LANGUAGE.into())
@@ -89,7 +90,7 @@ impl JavaFacts {
             full.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             let parse_timer = crate::route_probe::start("tree");
-            let tree = parser.parse(text, None).ok_or(Error::Unavailable)?;
+            let tree = admission::parse(&mut parser, text, c)?;
             #[cfg(test)]
             drop(parse_timer);
             let mut unit = crate::java::from_tree(&tree, text);
@@ -300,8 +301,9 @@ impl Shared {
                 // The combined encoding can overflow even when one projection fits.
                 // Reauthorize, reacquire both allowances and compute only that projection.
                 Err(Error::BudgetExceeded) if self.working_bytes >= 65536 => {
-                    let _work = h.reserve(self.working_bytes)?;
                     let snap = h.read(id, uri)?;
+                    let _work =
+                        h.reserve(admission::estimate(&snap.text, self.working_bytes, c)?)?;
                     let _source = h.reserve(snap.text.len())?;
                     if c.cancelled() {
                         return Err(Error::Cancelled);
@@ -311,9 +313,7 @@ impl Shared {
                         .set_language(&tree_sitter_java::LANGUAGE.into())
                         .map_err(|_| Error::Invalid)?;
                     self.parses.fetch_add(1, Ordering::Relaxed);
-                    let tree = parser
-                        .parse(snap.text.as_bytes(), None)
-                        .ok_or(Error::Unavailable)?;
+                    let tree = admission::parse(&mut parser, &snap.text, c)?;
                     let value = extract(&tree, &snap.text)?;
                     if c.cancelled() {
                         return Err(Error::Cancelled);
@@ -452,7 +452,7 @@ impl Shared {
             return Ok(file.bind(doc));
         }
         require_java_parser_budget(self.working_bytes)?;
-        let _work = h.reserve(self.working_bytes)?;
+        let _work = h.reserve(admission::estimate(&snap.text, self.working_bytes, c)?)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         views::parse(doc, &snap.text, c).map_err(|_| {
             if c.cancelled() {
@@ -503,7 +503,12 @@ impl Shared {
         if !xml {
             require_java_parser_budget(self.working_bytes)?;
         }
-        let _work = h.reserve(self.working_bytes)?;
+        let charge = if xml {
+            self.working_bytes
+        } else {
+            admission::estimate(&snap.text, self.working_bytes, c)?
+        };
+        let _work = h.reserve(charge)?;
         if c.cancelled() {
             return Err(Error::Cancelled);
         }
@@ -516,9 +521,7 @@ impl Shared {
             .set_language(&tree_sitter_java::LANGUAGE.into())
             .map_err(|_| Error::Invalid)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
-        let tree = parser
-            .parse(snap.text.as_bytes(), None)
-            .ok_or(Error::Unavailable)?;
+        let tree = admission::parse(&mut parser, &snap.text, c)?;
         Ok(crate::java::from_tree(&tree, &snap.text))
     }
     pub(super) fn scan_unit(
@@ -606,11 +609,9 @@ impl Shared {
         }
         // A verified row above only needs the source and fact leases.
         // Acquire parser scratch after a miss and before counting/building.
-        let _work = h.reserve(self.working_bytes)?;
+        let _work = h.reserve(admission::estimate(&snap.text, self.working_bytes, c)?)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
-        let tree = parser
-            .parse(snap.text.as_bytes(), None)
-            .ok_or(Error::Unavailable)?;
+        let tree = admission::parse(parser, &snap.text, c)?;
         let unit = if tree.root_node().has_error() || method.may_contribute(&snap.text, r.operation)
         {
             crate::java::from_tree(&tree, &snap.text)

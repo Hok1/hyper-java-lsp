@@ -304,5 +304,35 @@
     "basis": "Reuse the input allowance in hosted::with_engine, not a file or project limit",
     "effect": "If the lease cannot be obtained, discard all temporary modules and use ordinary resolution. Charge retained capacities separately.",
     "boundary": "tests/support/navigation.rs calibrated_maven_scope_reused_only_until_change"
+  },
+  {
+    "rule": "parser.admission.31",
+    "path": "src/adapter/hosted/admission.rs",
+    "statement": "const TOKEN_BYTES: usize = 384;",
+    "scope": "Java shared tree and editor formatting temporary work",
+    "unit": "384 estimated bytes per lexical token, caller allowance floor",
+    "basis": "Windows 52537950198 dense 6000 methods about 300 bytes per token through Unit construction plus headroom. No source size threshold.",
+    "effect": "Charge Core before building. Skip inert comment and literal bodies. On pressure return budget error, never publish a partial tree.",
+    "boundary": "tests/admission.rs and tests/support/tree_checks.rs"
+  },
+  {
+    "rule": "parser.admission.32",
+    "path": "src/adapter/hosted/admission.rs",
+    "statement": "} else if tail.starts_with(end) {",
+    "scope": "Java shared tree and editor formatting temporary work",
+    "unit": "384 estimated bytes per lexical token, caller allowance floor",
+    "basis": "Windows 52537950198 dense 6000 methods about 300 bytes per token through Unit construction plus headroom. No source size threshold.",
+    "effect": "Charge Core before building. Skip inert comment and literal bodies. On pressure return budget error, never publish a partial tree.",
+    "boundary": "tests/admission.rs and tests/support/tree_checks.rs"
+  },
+  {
+    "rule": "parser.admission.33",
+    "path": "src/adapter/hosted/admission.rs",
+    "statement": "} else if end.len() == 1 && matches!(b, b'\\n' | b'\\r') {",
+    "scope": "Java shared tree and editor formatting temporary work",
+    "unit": "384 estimated bytes per lexical token, caller allowance floor",
+    "basis": "Windows 52537950198 dense 6000 methods about 300 bytes per token through Unit construction plus headroom. No source size threshold.",
+    "effect": "Charge Core before building. Skip inert comment and literal bodies. On pressure return budget error, never publish a partial tree.",
+    "boundary": "tests/admission.rs and tests/support/tree_checks.rs"
   }
 ]

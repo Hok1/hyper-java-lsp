@@ -98,7 +98,7 @@ impl EditorProvider for JavaProvider {
     }
     fn query(&self, h: &Handle, q: &Query, c: &Cancellation) -> Outcome<Batch> {
         let shared = self.shared.as_ref().ok_or(Status::Unsupported)?;
-        let runtime = self
+        let _runtime = self
             .handles
             .lock()
             .map_err(|_| Status::Error)?
@@ -129,7 +129,7 @@ impl EditorProvider for JavaProvider {
                 return Err(Status::Stale);
             }
             let pad = style::indentation(h, q, &d.uri, c)?;
-            return indent(&snap.text, *selection, c, &pad, h, runtime.bytes);
+            return indent(&snap.text, *selection, c, &pad, h);
         }
         let (mut paths, _) = super::inventory(h, &q.session_id, q.revision, c).map_err(status)?;
         paths.sort();
@@ -1546,14 +1546,16 @@ fn indent(
     c: &Cancellation,
     pad: &str,
     h: &Handle,
-    mut available: usize,
 ) -> Outcome<Batch> {
     let mut allowances = Vec::new();
+    let charge = super::admission::estimate(text, 0, c).map_err(status)?;
+    // Other queries can use the attachment concurrently. Its lease is not ours.
+    let _tree_work = h.reserve(charge).map_err(status)?;
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&tree_sitter_java::LANGUAGE.into())
         .map_err(|_| Status::Error)?;
-    let tree = parser.parse(text, None).ok_or(Status::Error)?;
+    let tree = super::admission::parse(&mut parser, text, c).map_err(status)?;
     if tree.root_node().has_error() {
         return Err(Status::Unsupported);
     }
@@ -1604,13 +1606,7 @@ fn indent(
                 let bytes = len
                     .saturating_add(prefix.len())
                     .saturating_add(std::mem::size_of::<Edit>());
-                if bytes > available {
-                    let more = bytes - available;
-                    allowances.push(h.reserve(more).map_err(status)?);
-                    available = 0;
-                } else {
-                    available -= bytes;
-                }
+                allowances.push(h.reserve(bytes).map_err(status)?);
                 let insert = pad.repeat(inner);
                 edits.push(Edit {
                     range,

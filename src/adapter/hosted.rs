@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tree_sitter::Parser;
 
+mod admission;
 #[cfg(all(windows, feature = "persistent"))]
 mod selection;
 mod shared;
