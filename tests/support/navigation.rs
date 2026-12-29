@@ -1103,8 +1103,15 @@ fn ordered_symbols_after_reopen() {
 
 #[test]
 fn calibrated_maven_scope_reused_only_until_change() {
+    for client in [
+        "file:///fixture/app/src/main/java/Usage.java",
+        "file:///fixture/app/src/test/java/Usage.java",
+    ] {
+        check_calibrated_scope(client);
+    }
+}
+fn check_calibrated_scope(client: &str) {
     const TARGET: &str = "file:///fixture/api/src/main/java/Api.java";
-    const CLIENT: &str = "file:///fixture/app/src/main/java/Usage.java";
     const APP: &str = "file:///fixture/app/pom.xml";
     const LIB: &str = "file:///fixture/api/pom.xml";
     let dir = super::Cache::new();
@@ -1114,7 +1121,7 @@ fn calibrated_maven_scope_reused_only_until_change() {
     let s = rt.session("S").unwrap();
     let mut docs: BTreeMap<String, Arc<str>> = BTreeMap::from([
         (TARGET.into(), "interface Api {void run();}".into()),
-        (CLIENT.into(), CALL.into()),
+        (client.into(), CALL.into()),
         (
             LIB.into(),
             r#"<project><groupId>p</groupId><artifactId>api</artifactId></project>"#.into(),
@@ -1152,25 +1159,44 @@ fn calibrated_maven_scope_reused_only_until_change() {
         ));
         let mut p = java.provider_with_files(s.clone(), files.clone());
         assert!(p.prepare_navigation("S", &c).unwrap());
-        assert!(p.prepare_symbols("S", &c).unwrap());
+
         let h = p.attach("W", serde_json::Value::Null, 2_000_000).unwrap();
         let q:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"pom","revision":h.revision(),"operation":"references","document":{"uri":TARGET,"version":1},"position":{"line":0,"character":20},"includeDeclaration":false,"limit":10})).unwrap();
+        let definition:Request=serde_json::from_value(serde_json::json!({"contract":"H1","workspaceId":"W","sessionId":"S","requestId":"forward","revision":h.revision(),"operation":"definition","document":{"uri":client,"version":1},"position":{"line":0,"character":CALL.find("run").unwrap()},"limit":10})).unwrap();
+        // Baseline and prepared mode must return identical production references.
+        // Only forward navigation and test callers currently enforce module reachability.
+        let run = |provider: &hyper_java_lsp::JavaProvider| {
+            let refs = collect(provider, &h, &q, &c);
+            let def = collect(provider, &h, &definition, &c);
+            for page in [&refs, &def] {
+                assert!(
+                    matches!(page.status, Status::Ok | Status::Partial),
+                    "{page:?}"
+                );
+                assert!(page.next_cursor.is_none());
+            }
+            if client.contains("/src/test/") {
+                assert_eq!(
+                    refs.items
+                        .iter()
+                        .map(|i| i.uri.as_str())
+                        .collect::<Vec<_>>(),
+                    if epoch == 1 { vec![client] } else { vec![] },
+                    "{refs:?}"
+                );
+            }
+            assert_eq!(
+                def.items.iter().map(|i| i.uri.as_str()).collect::<Vec<_>>(),
+                if epoch == 1 { vec![TARGET] } else { vec![] },
+                "{def:?}"
+            );
+            serde_json::to_value((refs, def)).unwrap()
+        };
+        let oracle = run(&p);
+        assert!(p.prepare_symbols("S", &c).unwrap());
         let before = files.1.load(Relaxed);
         for _ in 0..2 {
-            let page = collect(&p, &h, &q, &c);
-            assert!(
-                matches!(page.status, Status::Ok | Status::Partial),
-                "{page:?}"
-            );
-            assert!(page.next_cursor.is_none());
-            assert_eq!(
-                page.items
-                    .iter()
-                    .map(|i| i.uri.as_str())
-                    .collect::<Vec<_>>(),
-                if epoch == 1 { vec![CLIENT] } else { vec![] },
-                "{page:?}"
-            );
+            assert_eq!(run(&p), oracle);
         }
         assert_eq!(
             files.1.load(Relaxed) - before,

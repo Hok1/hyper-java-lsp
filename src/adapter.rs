@@ -1042,16 +1042,14 @@ impl Provider {
                 {
                     continue;
                 }
-                // A production caller must also be able to see the declaring
-                // module. Unmodeled paths retain the existing permissive fallback.
-                if reverse_method && !callers(uri) {
-                    continue;
-                }
                 let test_caller =
                     reverse_method && uri.contains("/src/test/java/") && uri.ends_with(".java");
                 if test_caller {
                     if cancel() {
                         return stop("cancelled");
+                    }
+                    if !callers(uri) {
+                        continue;
                     }
                     test_gap |= f.syntax_gap;
                     let shadow = competing_types
